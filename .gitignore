@@ -1,0 +1,23 @@
+/target/
+/build/
+.DS_Store
+
+# iOS (the Xcode project is generated from ios/project.yml)
+/ios/Dictio.xcodeproj/
+/ios/build/
+xcuserdata/
+
+# Android
+/android/.gradle/
+/android/.kotlin/
+/android/build/
+/android/app/build/
+/android/local.properties
+/android/app/src/main/jniLibs/
+
+# Built from Wiktionary by the builder, or fetched by scripts/fetch-pack
+*.dictio
+
+# Written by XcodeGen from ios/project.yml
+/ios/*/Info.plist
+/ios/*/*.entitlements

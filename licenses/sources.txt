@@ -1,0 +1,21 @@
+DICTIONARY TEXT
+
+Meanings, examples, pronunciations, origins and related words come from the English Wiktionary (en.wiktionary.org), written by its contributors and licensed under Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0). Each entry links to its Wiktionary page, where the page history lists the authors.
+
+The text was extracted with Wiktextract by Tatu Ylonen and published at kaikki.org. See: Tatu Ylonen, "Wiktextract: Wiktionary as Machine-Readable Structured Data", Proceedings of LREC 2022.
+
+Dictio changed the text: it selects English entries, leaves out quotations from published works, shortens long origins, reorders meanings so that current ones come first, and merges inflected forms into their base words. The resulting dictionary file is licensed under CC BY-SA 4.0.
+https://creativecommons.org/licenses/by-sa/4.0/
+
+THESAURUS
+
+The Thesaurus section comes from Open English WordNet 2025 (en-word.net), licensed under CC BY 4.0, by the Open English WordNet team. It is derived from Princeton WordNet, whose licence follows below.
+https://creativecommons.org/licenses/by/4.0/
+
+WORD FREQUENCY
+
+The order of suggestions uses wordfreq 3.1.1 by Robyn Speer, whose data is licensed under CC BY-SA 4.0. It includes data from Google Books Ngrams, SUBTLEX, OpenSubtitles, Wikipedia and other sources credited at github.com/rspeer/wordfreq.
+
+HEADWORD TYPEFACE
+
+Atkinson Hyperlegible Next, by the Braille Institute of America, under the SIL Open Font License 1.1, which follows below.

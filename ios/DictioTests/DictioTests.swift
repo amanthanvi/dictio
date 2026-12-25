@@ -1,0 +1,153 @@
+import Foundation
+import Testing
+@testable import Dictio
+
+/// Runs against the real dictionary that ships in the app.
+struct LexiconTests {
+    let lexicon = Lexicon.shared
+
+    @Test(arguments: [
+        ("ephemeral", "ephemeral"), ("ephem", "ephemeral"), ("take of", "take off"), ("Polish", "Polish"), ("polish", "polish"),
+        ("serendipi", "serendipity"),
+    ])
+    func firstSuggestion(typed: String, expected: String) {
+        #expect(lexicon.suggest(typed).hits.first?.word == expected)
+    }
+
+    @Test(arguments: [("cafe", "café"), ("cant", "can't"), ("polish", "Polish")])
+    func otherSpellingsAreCloseBehind(typed: String, expected: String) {
+        #expect(lexicon.suggest(typed).hits.prefix(6).contains { $0.word == expected })
+    }
+
+    @Test func misspellingsAreGuessed() {
+        let found = lexicon.suggest("acommodatoin")
+        #expect(found.guess)
+        #expect(found.hits.first?.word == "accommodation")
+    }
+
+    @Test(arguments: [("went", "go"), ("mice", "mouse"), ("colour", "color"), ("took off", "take off"), ("recieve", "receive"), ("accomodate", "accommodate"), ("hath", "have"), ("lent", "lend"), ("imagines", "imagine"), ("well known", "well-known")])
+    func formsOpenTheirBaseWord(form: String, base: String) throws {
+        let page = try #require(lexicon.page(form))
+        #expect(page.word == base)
+        #expect(page.via?.word == form)
+    }
+
+    @Test(arguments: ["mitochondrion", "formulate", "recruiter", "taquito", "sooth"])
+    func wordsThatMentionAFormKeepTheirOwnPage(word: String) throws {
+        let page = try #require(lexicon.page(word))
+        #expect(page.word == word && page.via == nil)
+    }
+
+    @Test func pagesNameTheirLookalikes() throws {
+        #expect(try #require(lexicon.page("polish")).lookalikes.contains("Polish"))
+    }
+
+    @Test func everydayMeaningsComeFirst() throws {
+        let run = try #require(lexicon.page("run"))
+        let verb = try #require(run.entry.words.first?.parts.first)
+        #expect(verb.pos == "verb")
+        #expect(verb.senses.filter { !$0.more }.count == 4)
+        #expect(verb.senses.count > 20)
+    }
+
+    @Test func homographsStayApart() throws {
+        #expect(try #require(lexicon.page("bank")).entry.words.count >= 3)
+    }
+
+    @Test func aWordThatIsAlsoAFormSaysSo() throws {
+        #expect(try #require(lexicon.page("saw")).entry.also.contains { $0.word == "see" })
+    }
+
+    @Test func tappedWordsResolve() {
+        for word in ["Set", "Us", "Running", "This", "Good"] {
+            #expect(lexicon.resolve(word, maybeStart: true) == word.lowercased())
+        }
+        for word in ["I", "Paris", "China", "NASA"] {
+            #expect(lexicon.resolve(word, maybeStart: true) == word)
+        }
+        #expect(lexicon.resolve("“ephemeral,”", maybeStart: true) == "ephemeral")
+        #expect(lexicon.resolve("dog's", maybeStart: false) == "dog")
+        for word in ["it's", "one's", "McDonald's"] {
+            #expect(lexicon.resolve(word, maybeStart: true) == word)
+        }
+        #expect(lexicon.resolve("https://example.com", maybeStart: true) == nil)
+    }
+
+    @Test func everySuggestionOpens() throws {
+        for prefix in ["a", "b", "th", "pre", "un", "x", "é", "1", "take "] {
+            for hit in lexicon.suggest(prefix).hits {
+                #expect(lexicon.page(hit.word) != nil, "\(hit.word)")
+            }
+        }
+    }
+}
+
+@MainActor
+struct LibraryTests {
+    let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+
+    @Test func savedWordsPersistNewestFirst() {
+        let library = Library(folder: folder)
+        library.setSaved("run", true)
+        library.setSaved("Polish", true)
+        library.setSaved("run", true)
+        #expect(Library(folder: folder).saved == ["run", "Polish"])
+        library.setSaved("run", false)
+        #expect(Library(folder: folder).saved == ["Polish"])
+    }
+
+    @Test func recentWordsAreUniqueAndCapped() {
+        let library = Library(folder: folder)
+        for n in 0..<(Library.recentLimit + 5) { library.record("word \(n)") }
+        library.record("word 100")
+        #expect(library.recent.count == Library.recentLimit)
+        #expect(library.recent.first == "word 100")
+        #expect(library.recent.filter { $0 == "word 100" }.count == 1)
+    }
+
+    @Test func pausingStopsRecordingAndClearingKeepsSavedWords() {
+        let library = Library(folder: folder)
+        library.setSaved("cat", true)
+        library.record("dog")
+        library.setRecordsRecent(false)
+        library.record("bird")
+        #expect(library.recent == ["dog"])
+        library.clearRecent()
+        let reopened = Library(folder: folder)
+        #expect(reopened.recent.isEmpty && !reopened.recordsRecent && reopened.saved == ["cat"])
+    }
+
+    @Test func theAppAndExtensionSeeEachOthersChanges() {
+        let app = Library(folder: folder), sheet = Library(folder: folder)
+        sheet.setSaved("serendipity", true)
+        app.setSaved("ephemeral", true)
+        #expect(app.saved == ["ephemeral", "serendipity"])
+    }
+
+    @Test func recentWordsStayOutOfBackups() throws {
+        let library = Library(folder: folder)
+        library.record("private")
+        library.setSaved("kept", true)
+        let excluded = { (name: String) in
+            try self.folder.appending(path: name).resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup
+        }
+        #expect(try excluded("recent.json") == true)
+        #expect(try excluded("saved.json") == false)
+    }
+}
+
+struct TextTests {
+    @Test func wordsAndSentenceStarts() {
+        let text = "To can't. Well-known (Café) “Set” 3."
+        let words = WordText.words(in: text)
+        #expect(words.map { String(text[$0]) } == ["To", "can't", "Well-known", "Café", "Set", "3"])
+        #expect(words.map { WordText.startsSentence($0, in: text) } == [true, false, true, false, false, false])
+    }
+
+    @Test func exportQuotesCommasAndQuotes() {
+        let csv = SavedWords(words: ["ephemeral", "no such \"word\""]).csv
+        #expect(csv.hasPrefix("word,part of speech,meaning,source\r\n\"ephemeral\",\"adjective, noun\","))
+        #expect(csv.contains("\"no such \"\"word\"\"\",\"\",\"\","))
+        #expect(csv.contains("https://en.wiktionary.org/wiki/ephemeral#English (CC BY-SA 4.0)"))
+    }
+}

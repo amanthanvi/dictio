@@ -1,0 +1,54 @@
+# Which meaning opens an entry, where Wiktionary's own order puts an old or
+# narrow one first. Everything else keeps its place below.
+# word | part of speech | how the meaning starts
+# The build stops if a line no longer matches, so check it against a new edition.
+after | preposition | Subsequently to
+any | determiner | One at all
+be | verb | As a copulative verb
+but | conjunction | However, although
+can | verb | To be able to.
+club | noun | An association of members
+data | noun | Material recorded
+date | noun | A specific day
+deal | noun | An agreement between
+easy | adjective | Requiring little skill
+even | adverb | In reality
+fast | adjective | Moving with great speed
+felt | verb | simple past and past participle of feel
+for | preposition | Directed at
+guy | noun | A man or boy
+industry | noun | Businesses of the same type
+just | adverb | Only, simply
+leave | verb | To depart
+list | noun | A register or roll
+loose | adjective | Not fixed in place
+mark | noun | Characteristic, sign
+may | verb | To have permission
+media | noun | The means and institutions
+might | verb | Used to indicate conditional
+now | adverb | At the present time
+office | noun | A room, set of rooms, or building
+on | preposition | Indicating position
+other | determiner | Not the one
+over | preposition | Expressing spatial
+party | noun | A group of people gathered
+press | verb | To exert weight
+room | noun | A separate part of a building
+since | preposition | From
+sound | noun | A sensation perceived
+staff | noun | People employed
+still | adverb | Up to a time
+style | noun | A particular manner of creating
+team | noun | Any group of people
+term | noun | A unit or component with a certain meaning
+thou | pronoun | Nominative singular
+track | noun | A road or other similar
+trying | verb |
+union | noun | A trade union
+us | pronoun | Me and at least one other person, including
+via | preposition | By way of
+wall | noun | Each of the substantial
+way | noun | A method or manner
+win | verb | To triumph
+with | preposition | In the company of
+ye | pronoun | You (the people

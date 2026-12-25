@@ -1,0 +1,5 @@
+module DictioCore {
+  header "dictio.h"
+  link "dictio_core"
+  export *
+}

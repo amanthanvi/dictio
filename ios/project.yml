@@ -1,0 +1,95 @@
+name: Dictio
+options:
+  bundleIdPrefix: com.amanthanvi
+  deploymentTarget: { iOS: "26.0" }
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "35"
+    DEVELOPMENT_TEAM: 3SW53F7NYJ
+    CODE_SIGN_STYLE: Automatic
+    TARGETED_DEVICE_FAMILY: "1,2"
+    ENABLE_USER_SCRIPT_SANDBOXING: "NO"
+    SWIFT_INCLUDE_PATHS: $(SRCROOT)/Core
+    LIBRARY_SEARCH_PATHS: $(SRCROOT)/build/core/$(PLATFORM_NAME)
+    ARCHS: arm64
+    SWIFT_EMIT_LOC_STRINGS: "NO"
+aggregateTargets:
+  Engine:
+    buildScripts:
+      - name: Build the Rust engine
+        basedOnDependencyAnalysis: false
+        script: '"$SRCROOT/../scripts/ios-core.sh"'
+targets:
+  Dictio:
+    type: application
+    platform: iOS
+    sources: [Dictio, Shared, { path: Resources, buildPhase: resources }, { path: ../licenses/NOTICES.txt, buildPhase: resources }]
+    postCompileScripts:
+      - name: Copy the dictionary
+        inputFiles: [$(SRCROOT)/../build/en.dictio]
+        outputFiles: [$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/en.dictio]
+        script: 'cp -c "$SCRIPT_INPUT_FILE_0" "$SCRIPT_OUTPUT_FILE_0" 2>/dev/null || cp "$SCRIPT_INPUT_FILE_0" "$SCRIPT_OUTPUT_FILE_0"'
+    dependencies: [{ target: Engine }, { target: DictioAction }]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.amanthanvi.Dictio
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    info:
+      path: Dictio/Info.plist
+      properties: &info
+        CFBundleDisplayName: Dictio
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        ITSAppUsesNonExemptEncryption: false
+        UIAppFonts: [AtkinsonHyperlegibleNext-ExtraBold.ttf]
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+    entitlements: &entitlements
+      path: Dictio/Dictio.entitlements
+      properties:
+        com.apple.security.application-groups: [group.com.amanthanvi.Dictio]
+  DictioAction:
+    type: app-extension
+    platform: iOS
+    sources: [DictioAction, Shared, { path: Resources/AtkinsonHyperlegibleNext-ExtraBold.ttf, buildPhase: resources }, { path: Resources/PrivacyInfo.xcprivacy, buildPhase: resources }]
+    dependencies: [{ target: Engine }]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.amanthanvi.Dictio.ActionExtension
+        ASSETCATALOG_COMPILER_APPICON_NAME: ActionIcon
+    info:
+      path: DictioAction/Info.plist
+      properties:
+        CFBundleDisplayName: Define with Dictio
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UIAppFonts: [AtkinsonHyperlegibleNext-ExtraBold.ttf]
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.ui-services
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ActionViewController
+          NSExtensionAttributes:
+            NSExtensionActivationRule: { NSExtensionActivationSupportsText: true }
+    entitlements:
+      path: DictioAction/DictioAction.entitlements
+      properties:
+        com.apple.security.application-groups: [group.com.amanthanvi.Dictio]
+  DictioTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [DictioTests]
+    dependencies: [{ target: Dictio }]
+    settings: { base: { PRODUCT_BUNDLE_IDENTIFIER: com.amanthanvi.Dictio.Tests, GENERATE_INFOPLIST_FILE: "YES" } }
+  DictioUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [DictioUITests]
+    dependencies: [{ target: Dictio }]
+    settings: { base: { PRODUCT_BUNDLE_IDENTIFIER: com.amanthanvi.Dictio.UITests, GENERATE_INFOPLIST_FILE: "YES" } }
+schemes:
+  Dictio:
+    build: { targets: { Dictio: all, DictioTests: [test], DictioUITests: [test] } }
+    test: { targets: [DictioTests, DictioUITests] }
