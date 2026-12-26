@@ -40,6 +40,10 @@ fn pack(block: usize) -> Pack {
         ("went", 100 | ALIAS, r#"{"see":[["go","simple past of go"]],"words":[{"parts":[]}]}"#.into()),
         ("&", 20, entry("And.")),
     ];
+    pack_from(block, words)
+}
+
+fn pack_from(block: usize, words: &[(&str, u8, String)]) -> Pack {
     let mut items: Vec<write::Item> = words
         .iter()
         .map(|(w, rank, json)| write::Item {
@@ -246,6 +250,21 @@ fn a_form_opens_its_base_word_and_says_so() {
     assert_eq!(page(&p, "went", true)["word"], "went");
     assert!(page(&p, "cat", false).get("via").is_none());
     assert!(p.page("CAT", false).is_none(), "pages are asked for by exact spelling");
+}
+
+#[test]
+fn forms_follow_only_the_first_exact_spelling_of_a_redirect() {
+    let entries = [
+        ("color", 90, entry("Hue.")),
+        ("colors", 80 | ALIAS, redirect("color", "plural")),
+        ("colour", 75 | ALIAS, redirect("hue", "variant")),
+        ("Colour", 70 | ALIAS, redirect("Hue", "variant")),
+        ("Hue", 60, entry("A city.")),
+        ("Hue", 50 | ALIAS, redirect("color", "variant")),
+        ("hue", 40 | ALIAS, redirect("color", "synonym")),
+    ];
+    let p = pack_from(1, &entries);
+    assert_eq!(words(&p, "col"), ["color", "Colour"]);
 }
 
 #[test]
