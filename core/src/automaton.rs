@@ -2,8 +2,11 @@
 
 use fst::Automaton;
 
-/// Matches keys within `max` edits of a word, where an edit is an insertion,
-/// deletion, substitution or swap of two neighbouring letters.
+const MAX_TYPO_BYTES: usize = 48;
+const ROW_LEN: usize = MAX_TYPO_BYTES + 1;
+
+/// Matches keys within one or two edits of a word, where an edit is an
+/// insertion, deletion, substitution or swap of two neighbouring bytes.
 pub struct Typo<'a> {
     word: &'a [u8],
     max: u8,
@@ -11,15 +14,20 @@ pub struct Typo<'a> {
 
 #[derive(Clone)]
 pub struct TypoState {
-    /// Edit distances for the text read so far, and for one letter less.
-    row: Vec<u8>,
-    previous: Vec<u8>,
-    last: u8,
+    /// Edit distances for the text read so far, and for one byte less.
+    row: [u8; ROW_LEN],
+    previous: [u8; ROW_LEN],
+    last: Option<u8>,
 }
 
 impl<'a> Typo<'a> {
-    pub fn new(word: &'a str, max: u8) -> Self {
-        Typo { word: word.as_bytes(), max }
+    pub fn new(word: &'a str) -> Option<Self> {
+        let max = match word.len() {
+            3..=5 => 1,
+            6..=MAX_TYPO_BYTES => 2,
+            _ => return None,
+        };
+        Some(Typo { word: word.as_bytes(), max })
     }
 
     /// Distance between the word and `other`, or `None` beyond the limit.
@@ -34,7 +42,7 @@ impl Automaton for Typo<'_> {
     type State = TypoState;
 
     fn start(&self) -> TypoState {
-        TypoState { row: (0..=self.word.len() as u8).collect(), previous: Vec::new(), last: 0 }
+        TypoState { row: std::array::from_fn(|i| i as u8), previous: [0; ROW_LEN], last: None }
     }
 
     fn is_match(&self, s: &TypoState) -> bool {
@@ -42,21 +50,21 @@ impl Automaton for Typo<'_> {
     }
 
     fn can_match(&self, s: &TypoState) -> bool {
-        s.row.iter().any(|&d| d <= self.max)
+        s.row[..=self.word.len()].iter().any(|&d| d <= self.max)
     }
 
     fn accept(&self, s: &TypoState, byte: u8) -> TypoState {
-        let mut row = Vec::with_capacity(s.row.len());
-        row.push(s.row[0].saturating_add(1));
-        for i in 1..s.row.len() {
+        let mut row = [0; ROW_LEN];
+        row[0] = s.row[0].saturating_add(1);
+        for i in 1..=self.word.len() {
             let same = self.word[i - 1] == byte;
             let mut d = (s.row[i - 1] + u8::from(!same)).min(s.row[i] + 1).min(row[i - 1] + 1);
-            if i > 1 && !s.previous.is_empty() && self.word[i - 2] == byte && self.word[i - 1] == s.last {
+            if i > 1 && self.word[i - 2] == byte && s.last == Some(self.word[i - 1]) {
                 d = d.min(s.previous[i - 2] + 1);
             }
-            row.push(d.min(self.max + 1));
+            row[i] = d.min(self.max + 1);
         }
-        TypoState { row, previous: s.row.clone(), last: byte }
+        TypoState { row, previous: s.row, last: Some(byte) }
     }
 }
 
@@ -152,7 +160,7 @@ mod tests {
 
     #[test]
     fn typo_counts_each_kind_of_edit_once() {
-        let t = Typo::new("receive", 2);
+        let t = Typo::new("receive").unwrap();
         assert_eq!(t.distance("receive"), Some(0));
         assert_eq!(t.distance("recieve"), Some(1), "swap");
         assert_eq!(t.distance("receve"), Some(1), "deletion");
@@ -160,6 +168,37 @@ mod tests {
         assert_eq!(t.distance("deceive"), Some(1), "substitution");
         assert_eq!(t.distance("relive"), Some(2));
         assert_eq!(t.distance("banana"), None);
+    }
+
+    #[test]
+    fn typo_limits_and_distances_count_bytes() {
+        assert!(Typo::new("é").is_none());
+        assert_eq!(Typo::new("cat").unwrap().distance("cut"), Some(1));
+        assert_eq!(Typo::new("cat").unwrap().distance("cup"), None);
+        assert_eq!(Typo::new("café").unwrap().distance("cafe"), None);
+        assert_eq!(Typo::new("cafés").unwrap().distance("cafes"), Some(2));
+
+        let word = "é".repeat(24);
+        let t = Typo::new(&word).unwrap();
+        assert_eq!(t.distance(&word), Some(0));
+        assert_eq!(t.distance(&"é".repeat(23)), Some(2));
+        assert!(Typo::new(&format!("{word}s")).is_none());
+    }
+
+    #[test]
+    fn typo_swaps_require_a_real_previous_byte() {
+        let t = Typo::new("ab\0").unwrap();
+        assert_eq!(t.distance("b"), None);
+        assert_eq!(t.distance("ba\0"), Some(1));
+        assert_eq!(t.distance("a\0b"), Some(1));
+    }
+
+    #[test]
+    fn typo_pruning_checks_through_the_last_active_cell() {
+        let t = Typo::new("cat").unwrap();
+        let end = "cats".bytes().fold(t.start(), |s, b| t.accept(&s, b));
+        assert!(t.can_match(&end));
+        assert!(!t.can_match(&t.accept(&end, b's')));
     }
 
     #[test]
