@@ -12,6 +12,11 @@ jobs:
   engine:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      # Each runner starts cold. Keep source lines for backtraces, but skip
+      # full debugger data and incremental caches that won't be reused.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
