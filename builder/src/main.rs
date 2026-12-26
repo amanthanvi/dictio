@@ -93,16 +93,16 @@ fn edit_all(sources: &Path, frequency: &Frequency, only: Option<&[&str]>) -> Res
         .collect();
 
     // Inflections without a page of their own, such as `took off`.
-    let mut extra: Vec<(String, String, &str)> = pages
+    let mut extra: Vec<(String, &str, &str)> = pages
         .par_iter()
         .flat_map_iter(|p| p.iter())
-        .flat_map_iter(|r| edit::inflections(&r.word, &r.forms).into_iter().map(|(f, how)| (f, r.word.clone(), how)))
+        .flat_map_iter(|r| edit::inflections(&r.word, &r.forms).into_iter().map(|(f, how)| (f, r.word.as_str(), how)))
         .filter(|(f, ..)| wanted(f) && !known(f) && !edit::periphrastic(f))
         .collect();
     extra.par_sort();
     extra.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);
     entries.extend(extra.chunk_by(|a, b| a.0 == b.0).map(|same| {
-        let see = same.iter().map(|(_, word, how)| (word.clone(), format!("{how} {word}"))).collect();
+        let see = same.iter().map(|(_, word, how)| (word.to_string(), format!("{how} {word}"))).collect();
         (same[0].0.clone(), Entry { see, ..Entry::default() })
     }));
 
@@ -152,8 +152,10 @@ fn build(sources: &Path, edition: &str, output: &str, level: i32) -> Result<(), 
         .collect();
     let capital = |i: &write::Item| i.display.chars().any(char::is_uppercase);
     items.par_sort_by(|a, b| {
-        let fuller = b.json.len().cmp(&a.json.len());
-        a.key.cmp(&b.key).then(capital(a).cmp(&capital(b))).then(fuller).then(a.display.cmp(&b.display))
+        a.key.cmp(&b.key)
+            .then_with(|| capital(a).cmp(&capital(b)))
+            .then_with(|| b.json.len().cmp(&a.json.len()))
+            .then_with(|| a.display.cmp(&b.display))
     });
     lower_lesser_spellings(&mut items, &variants);
 
@@ -232,6 +234,9 @@ fn rank(word: &str, e: &Entry, frequency: &Frequency) -> u8 {
 /// their own, such as `cant` and `can't`, are left alone.
 fn lower_lesser_spellings(items: &mut [write::Item], variants: &HashMap<String, edit::Variant>) {
     for same in items.chunk_by_mut(|a, b| a.key == b.key) {
+        if same.len() == 1 {
+            continue;
+        }
         let mut groups: HashMap<String, Vec<usize>> = HashMap::new();
         for (n, i) in same.iter().enumerate() {
             groups.entry(i.display.to_lowercase()).or_default().push(n);
