@@ -212,12 +212,11 @@ impl Pack {
 
     fn matching(&self, pattern: &str, listed: Option<u32>, hits: &mut Vec<Hit>, limit: usize) {
         let Some(glob) = Glob::new(pattern) else { return };
-        let mut ids = Vec::new();
         let mut found = self.keys().search(&glob).into_stream();
-        while let Some((_, value)) = found.next() {
-            ids.extend(unpack(value).filter(|&id| Some(id) != listed));
-        }
-        self.extend(hits, self.top(ids.into_iter(), |id| self.score(id), limit * 2), limit);
+        let ids = std::iter::from_fn(|| found.next().map(|(_, value)| value))
+            .flat_map(unpack)
+            .filter(|&id| Some(id) != listed);
+        self.extend(hits, self.top(ids, |id| self.score(id), limit * 2), limit);
     }
 
     /// Close spellings: "definately" finds *definitely*.

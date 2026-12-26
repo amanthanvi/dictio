@@ -139,6 +139,14 @@ fn patterns_find_words_by_shape() {
 }
 
 #[test]
+fn patterns_rank_all_spellings_before_limiting_results() {
+    let p = pack(200);
+    let hits = p.suggest("*e*", 2).hits;
+    assert_eq!(hits.into_iter().map(|h| h.word).collect::<Vec<_>>(), ["one", "take"]);
+    assert_eq!(words(&p, "*ish"), ["English", "polish", "Polish", "english"]);
+}
+
+#[test]
 fn odd_queries_are_harmless() {
     let p = pack(200);
     for q in ["", " ", "*", "?", "\0", "é", "🙂", &"𐌰".repeat(80), &"字".repeat(80), &"a".repeat(5000), &"*a".repeat(200)] {
