@@ -47,7 +47,9 @@ impl Pack {
             let asked = Some(plain).filter(|p| !p.contains(['*', '?'])).map(|p| self.exact(p, &key(p), true));
             let first = asked.and_then(|ids| ids.first().copied());
             let mut hits: Vec<Hit> = first.and_then(|id| self.hit(id)).into_iter().collect();
-            self.matching(&query, first, &mut hits, limit);
+            if hits.len() < limit {
+                self.matching(&query, first, &mut hits, limit);
+            }
             if !hits.is_empty() {
                 return Suggestions { hits, guess: false };
             }
@@ -60,6 +62,9 @@ impl Pack {
         // obscure one, such as the gene SET under "set", still has to rank.
         let exact = self.exact(&query, &k, true).first().copied();
         let mut hits: Vec<Hit> = exact.and_then(|id| self.hit(id)).into_iter().collect();
+        if hits.len() == limit {
+            return Suggestions { hits, guess: false };
+        }
         let spellings = self.ids(&k);
         let score = |id: u32| {
             let rank = i32::from(self.ranks()[id as usize] & !ALIAS);

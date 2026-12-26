@@ -99,6 +99,26 @@ fn suggestions_put_the_exact_word_first_then_common_ones() {
 }
 
 #[test]
+fn a_single_suggestion_keeps_the_first_match_or_guess() {
+    let p = pack(200);
+    for (query, word, guess) in [
+        ("cat", "cat", false),
+        ("cats", "cats", false),
+        ("dog?", "dog", false),
+        ("ca?", "cat", false),
+        ("ca", "can't", false),
+        ("definately", "definitely", true),
+    ] {
+        let s = p.suggest(query, 1);
+        assert_eq!(s.hits.len(), 1, "{query}");
+        assert_eq!(s.hits[0].word, word, "{query}");
+        assert_eq!(s.guess, guess, "{query}");
+    }
+    assert_eq!(words(&p, "dog?"), ["dog", "dog's"]);
+    assert!(p.suggest("dog?", 0).hits.is_empty());
+}
+
+#[test]
 fn spelling_details_do_not_hide_a_word() {
     let p = pack(200);
     assert_eq!(words(&p, "cafe"), ["café"]);
