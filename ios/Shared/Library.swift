@@ -22,7 +22,7 @@ final class Library {
     init(folder: URL? = nil) {
         let files = FileManager.default
         let folder = folder
-            ?? files.containerURL(forSecurityApplicationGroupIdentifier: "group.com.amanthanvi.Dictio")
+            ?? files.containerURL(forSecurityApplicationGroupIdentifier: "group.com.amanthanvi.dictio")
             ?? .applicationSupportDirectory
         try? files.createDirectory(at: folder, withIntermediateDirectories: true)
         savedFile = folder.appendingPathComponent("saved.json")

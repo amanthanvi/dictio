@@ -51,7 +51,7 @@ targets:
     entitlements: &entitlements
       path: Dictio/Dictio.entitlements
       properties:
-        com.apple.security.application-groups: [group.com.amanthanvi.Dictio]
+        com.apple.security.application-groups: [group.com.amanthanvi.dictio]
   DictioAction:
     type: app-extension
     platform: iOS
@@ -76,7 +76,7 @@ targets:
     entitlements:
       path: DictioAction/DictioAction.entitlements
       properties:
-        com.apple.security.application-groups: [group.com.amanthanvi.Dictio]
+        com.apple.security.application-groups: [group.com.amanthanvi.dictio]
   DictioTests:
     type: bundle.unit-test
     platform: iOS

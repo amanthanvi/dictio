@@ -24,6 +24,12 @@ struct AboutScreen: View {
                 }
                 Section("Privacy") {
                     Text("Dictio does not use the network. It has no account, no analytics and no ads. Links open in your browser, and only when you tap them.")
+                    Link("Privacy policy", destination: URL(string: "https://github.com/amanthanvi/dictio/blob/main/docs/privacy.md")!)
+                }
+                Section {
+                    Link("Get support on GitHub", destination: URL(string: "https://github.com/amanthanvi/dictio/issues")!)
+                } footer: {
+                    Text("Issues are public. Leave out personal details.")
                 }
                 Section("Dictionary") {
                     LabeledContent("Edition", value: edition.edition)

@@ -27,6 +27,17 @@ final class DictioUITests: XCTestCase {
         XCTAssertTrue(app.buttons.containing(NSPredicate(format: "label BEGINSWITH 'serendipity'")).firstMatch.waitForExistence(timeout: 10))
     }
 
+    func testAboutLinksToPrivacyAndSupport() {
+        let about = app.buttons["About Dictio"]
+        XCTAssertTrue(about.waitForExistence(timeout: 10))
+        about.tap()
+        for title in ["Privacy policy", "Get support on GitHub"] {
+            let link = app.descendants(matching: .any)[title].firstMatch
+            XCTAssertTrue(link.waitForExistence(timeout: 5), title)
+            XCTAssertTrue(link.isHittable, title)
+        }
+    }
+
     func testTheBestMatchIsInFullView() {
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 20))
         for (letters, word) in [("run", "run, "), ("ning", "running, "), (" water", "running water, ")] {
