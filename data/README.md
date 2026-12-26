@@ -12,7 +12,8 @@ The built file is a derivative of Wiktionary, so it is licensed under CC BY-SA 4
 
 ## Getting it
 
-`scripts/fetch-pack.sh` downloads the current edition to `build/en.dictio` and checks its hash.
+`scripts/fetch-pack.sh` reuses `build/en.dictio` if its hash matches the current edition.
+Otherwise it downloads the file and checks its hash before replacing the local copy.
 
 To build it yourself, run `scripts/build-pack.sh`. It fetches the inputs listed in `edition.env`, checks them, and writes the same file. It needs about 8 GB of memory.
 
