@@ -238,6 +238,18 @@ pub mod write {
     /// Splits sorted items into runs of about `target` bytes, returning
     /// each run's first index and its uncompressed bytes.
     pub fn blocks(items: &[Item], target: usize) -> Vec<(usize, Vec<u8>)> {
+        plan_blocks(items, target).into_iter().map(|block| (block.first, block.encode())).collect()
+    }
+
+    pub struct Block<'a> {
+        pub first: usize,
+        items: &'a [Item],
+        size: usize,
+    }
+
+    /// Plan the runs without copying their contents. A worker encodes just
+    /// the block it is about to compress.
+    pub fn plan_blocks(items: &[Item], target: usize) -> Vec<Block<'_>> {
         let mut out = Vec::new();
         let mut start = 0;
         while start < items.len() {
@@ -247,22 +259,30 @@ pub mod write {
                 size += i.display.len() + i.preview.len() + i.json.len() + 2;
                 end += 1;
             }
-            let mut offsets = vec![0u32];
-            let mut body = Vec::with_capacity(size);
-            for i in &items[start..end] {
-                for part in [&i.display, &i.preview] {
-                    body.extend(part.bytes());
-                    body.push(0);
-                }
-                body.extend(i.json.bytes());
-                offsets.push(body.len() as u32);
-            }
-            let mut block: Vec<u8> = offsets.iter().flat_map(|o| o.to_le_bytes()).collect();
-            block.extend(body);
-            out.push((start, block));
+            out.push(Block { first: start, items: &items[start..end], size });
             start = end;
         }
         out
+    }
+
+    impl Block<'_> {
+        pub fn encode(&self) -> Vec<u8> {
+            // Reserve space for the initial zero and one end offset per item.
+            let header = (self.items.len() + 1) * 4;
+            let mut block = Vec::with_capacity(header + self.size);
+            block.resize(header, 0);
+            for (n, i) in self.items.iter().enumerate() {
+                for part in [&i.display, &i.preview] {
+                    block.extend_from_slice(part.as_bytes());
+                    block.push(0);
+                }
+                block.extend_from_slice(i.json.as_bytes());
+                let end = (block.len() - header) as u32;
+                let at = (n + 1) * 4;
+                block[at..at + 4].copy_from_slice(&end.to_le_bytes());
+            }
+            block
+        }
     }
 
     /// `items` must be sorted by key. `compressed` holds a zstd frame for each
