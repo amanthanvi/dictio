@@ -19,11 +19,19 @@ An English dictionary and thesaurus for iPhone, iPad and Android. All of it is o
 
 ## Building
 
-You need Rust.
+You need Rust. The regular tests use a small dictionary they build themselves. You can run them and Clippy without downloading the full dictionary.
+
+```sh
+cargo test --workspace --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
+```
+
+For repeated runs on isolated copies, see [Checking Rust snapshots](docs/rust-checks.md).
+
+Fetch the dictionary before building either app.
 
 ```sh
 scripts/fetch-pack.sh   # the dictionary, 92 MB
-cargo test
 ```
 
 **iOS.** Needs Xcode 26 or later and [XcodeGen](https://github.com/yonaskolb/XcodeGen).
