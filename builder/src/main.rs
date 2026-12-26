@@ -14,7 +14,8 @@ mod entry;
 mod raw;
 mod wordnet;
 
-use std::{collections::{HashMap, HashSet}, error::Error, fs::File, io::Write, path::Path, process::Command, time::Instant};
+use std::{collections::{HashMap, HashSet}, error::Error, fs::File, path::Path, process::Command, time::Instant};
+use std::io::{BufRead, BufReader, BufWriter, Write};
 
 use dictio_core::pack::{ALIAS, write};
 use dictio_core::text::key;
@@ -51,20 +52,43 @@ fn read_raws(path: &Path) -> Result<Vec<Raw>, Failure> {
 }
 
 fn distill(dump: &Path, out: &Path) -> Result<(), Failure> {
-    let lines: Vec<Vec<u8>> = read_raws(dump)?
-        .into_par_iter()
-        .map(|raw| {
-            let mut line = serde_json::to_vec(&raw.distill())?;
-            line.push(b'\n');
-            Ok(line)
-        })
-        .collect::<Result<_, serde_json::Error>>()?;
-    let mut file = std::io::BufWriter::with_capacity(1 << 20, File::create(out)?);
-    for line in &lines {
-        file.write_all(line)?;
+    let mut input = BufReader::new(File::open(dump)?);
+    // A bad record near the end must not replace a good edition with a prefix.
+    let temp = tempfile::NamedTempFile::new_in(out.parent().unwrap_or(Path::new(".")))?;
+    let mut file = BufWriter::with_capacity(1 << 20, temp);
+    let mut batch = Vec::new();
+    while !input.fill_buf()?.is_empty() {
+        // Finish the last record even when it crosses the batch boundary.
+        batch.clear();
+        while batch.len() < 4 << 20 && input.read_until(b'\n', &mut batch)? != 0 {}
+        let lines: Vec<Vec<u8>> = batch
+            .par_split(|&b| b == b'\n')
+            .filter(|line| !line.is_empty())
+            .map(|line| serde_json::to_vec(&serde_json::from_slice::<Raw>(line)?.distill()))
+            .collect::<Result<_, _>>()?;
+        for line in lines {
+            file.write_all(&line)?;
+            file.write_all(b"\n")?;
+        }
     }
-    file.flush()?;
+    file.into_inner()?.persist(out)?;
     Ok(())
+}
+
+#[test]
+fn distill_preserves_order_and_only_replaces_complete_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("dump");
+    let output = dir.path().join("words");
+    let first = format!("{{\"word\":\"café\",\"ignored\":\"{}\"}}\n", "x".repeat(4 << 20));
+    std::fs::write(&input, format!("{first}\n{{\"word\":\"tea\"}}\r\n{{\"word\":\"café\"}}")).unwrap();
+    distill(&input, &output).unwrap();
+    let expected = "{\"word\":\"café\"}\n{\"word\":\"tea\"}\n{\"word\":\"café\"}\n";
+    assert_eq!(std::fs::read_to_string(&output).unwrap(), expected);
+
+    std::fs::write(&input, format!("{first}invalid")).unwrap();
+    assert!(distill(&input, &output).is_err());
+    assert_eq!(std::fs::read_to_string(&output).unwrap(), expected);
 }
 
 /// Every headword with its finished entry. `only` limits the work to a few.
