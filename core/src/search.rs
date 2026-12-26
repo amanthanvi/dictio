@@ -265,11 +265,24 @@ impl Pack {
         let mut out: Vec<String> = Vec::new();
         let mut next = first_redirect(record.json());
         while let Some(word) = next.filter(|w| out.len() < 3 && !out.contains(w)) {
-            let id = self.spelled(&word).filter(|&id| self.is_alias(id));
-            next = id.and_then(|id| self.record(id)).and_then(|r| first_redirect(r.json()));
+            next = self.next_redirect(&word);
             out.push(word);
         }
         out
+    }
+
+    fn next_redirect(&self, word: &str) -> Option<String> {
+        let ids = self.ids(&key(word));
+        // Avoid decompressing records when no spelling under this key can redirect.
+        let ranks = self.ranks();
+        if !ids.clone().any(|id| ranks.get(id as usize).is_some_and(|rank| rank & ALIAS != 0)) {
+            return None;
+        }
+        // As in spelled(), the first exact match wins, even if a later one is an alias.
+        ids.filter_map(|id| self.record(id).map(|r| (id, r)))
+            .find(|(_, r)| r.display() == word)
+            .filter(|(id, _)| self.is_alias(*id))
+            .and_then(|(_, r)| first_redirect(r.json()))
     }
 
     fn hit(&self, id: u32) -> Option<Hit> {
