@@ -222,14 +222,7 @@ impl Pack {
 
     /// Close spellings: "definately" finds *definitely*.
     fn near(&self, k: &str, limit: usize) -> Vec<Hit> {
-        let max = match k.len() {
-            0..=2 => return Vec::new(),
-            3..=5 => 1,
-            6..=48 => 2,
-            // Nobody mistypes one letter in a paragraph.
-            _ => return Vec::new(),
-        };
-        let typo = Typo::new(k, max);
+        let Some(typo) = Typo::new(k) else { return Vec::new() };
         let mut found: Vec<(i32, u32)> = Vec::new();
         let mut stream = self.keys().search(&typo).into_stream();
         while let Some((candidate, value)) = stream.next() {
