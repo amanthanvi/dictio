@@ -34,6 +34,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 
@@ -48,21 +49,25 @@ fun startsSentence(text: String, at: Int): Boolean =
 @Composable
 fun WordText(
     text: String,
-    open: (word: String, sentenceStart: Boolean) -> Unit,
+    open: (word: String, sentenceStart: Boolean, offset: Int) -> Unit,
     modifier: Modifier = Modifier,
+    selected: Int? = null,
     label: String = "",
     style: TextStyle = LocalTextStyle.current,
     color: Color = Color.Unspecified,
 ) {
     val faint = MaterialTheme.colorScheme.onSurfaceVariant
     val lead = if (label.isEmpty()) 0 else label.length + 2
-    val shown = remember(text, label, faint) {
+    val words = remember(text) { words(text) }
+    val shown = remember(text, label, faint, selected) {
         buildAnnotatedString {
             if (label.isNotEmpty()) withStyle(SpanStyle(color = faint, fontStyle = FontStyle.Italic)) { append("$label  ") }
             append(text)
+            words.firstOrNull { it.range.first == selected }?.let {
+                addStyle(SpanStyle(textDecoration = TextDecoration.Underline), lead + it.range.first, lead + it.range.last + 1)
+            }
         }
     }
-    val words = remember(text) { words(text) }
     val tap by rememberUpdatedState(open)
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     Text(
@@ -73,14 +78,19 @@ fun WordText(
                     val offset = (layout ?: return@detectTapGestures).getOffsetForPosition(at) - lead
                     // A tap past the end of a line reports the nearest letter.
                     words.firstOrNull { offset in it.range.first..it.range.last + 1 }
-                        ?.let { tap(it.value, startsSentence(text, it.range.first)) }
+                        ?.let { tap(it.value, startsSentence(text, it.range.first), it.range.first) }
                 }
             }
             // One target per word would bury the sentence, so TalkBack reads it
             // whole and offers the words as actions.
             .semantics {
-                customActions = words.map { it.value }.filter { it.length > 4 }.distinctBy { it.lowercase() }.take(12)
-                    .map { CustomAccessibilityAction("Look up $it") { tap(it, false); true } }
+                customActions = words.filter { it.value.length > 4 }.distinctBy { it.value.lowercase() }.take(12)
+                    .map { match ->
+                        CustomAccessibilityAction("Look up ${match.value}") {
+                            tap(match.value, startsSentence(text, match.range.first), match.range.first)
+                            true
+                        }
+                    }
             },
         color = color,
         style = style,

@@ -18,6 +18,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -44,12 +45,15 @@ import androidx.compose.ui.unit.sp
 /** What an entry page can do. [tap] is for text in prose, [open] for an exact headword. */
 class Reader(
     val open: (word: String, stay: Boolean) -> Unit,
-    val tap: (text: String, sentenceStart: Boolean) -> Unit,
-)
+    val resolve: (text: String, sentenceStart: Boolean) -> String?,
+) {
+    fun tap(text: String) { resolve(text, false)?.let { open(it, false) } }
+}
 
 /** The contents of an entry page, shared by the app and the lookup sheet. */
 @Composable
 fun EntryPage(page: Page, saved: Boolean, reader: Reader, padding: PaddingValues, modifier: Modifier = Modifier) {
+    val preview = rememberSaveable(page.word) { mutableStateOf<InlineDefinition?>(null) }
     LazyColumn(modifier.fillMaxWidth(), contentPadding = padding, horizontalAlignment = Alignment.CenterHorizontally) {
         block { Header(page, saved, reader) }
         page.entry.words.forEachIndexed { n, homograph ->
@@ -58,7 +62,7 @@ fun EntryPage(page: Page, saved: Boolean, reader: Reader, padding: PaddingValues
             val titled = number != null && number > 1
             if (titled) block(40) { HomographTitle(page.word, number) }
             homograph.parts.forEachIndexed { i, part ->
-                block(if (titled && i == 0) 12 else 28) { Meanings(part, reader) }
+                block(if (titled && i == 0) 12 else 28) { Meanings(part, reader, "$n.$i", preview) }
             }
             if (homograph.origin.isNotEmpty()) block(28) { Origin(homograph.origin) }
         }
@@ -131,7 +135,7 @@ private fun HomographTitle(word: String, number: Int) = Text(
 )
 
 @Composable
-private fun Meanings(part: Part, reader: Reader) {
+private fun Meanings(part: Part, reader: Reader, key: String, preview: MutableState<InlineDefinition?>) {
     var all by rememberSaveable { mutableStateOf(false) }
     val folded = part.senses.sumOf { it.folded }
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -148,7 +152,7 @@ private fun Meanings(part: Part, reader: Reader) {
             )
             if (part.ipa.isNotEmpty()) Pronunciations(part.ipa)
         }
-        Senses(part.senses, all, 0, reader)
+        Senses(part.senses, all, 0, reader, key, preview)
         if (folded > 0) {
             TextButton({ all = !all }, Modifier.padding(start = 18.dp)) {
                 Text(if (all) "Fewer meanings" else "$folded more ${if (folded == 1) "meaning" else "meanings"}")
@@ -160,9 +164,15 @@ private fun Meanings(part: Part, reader: Reader) {
 }
 
 @Composable
-private fun Senses(list: List<Sense>, all: Boolean, depth: Int, reader: Reader) {
+private fun Senses(
+    list: List<Sense>, all: Boolean, depth: Int, reader: Reader, key: String, preview: MutableState<InlineDefinition?>,
+) {
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        list.filter { all || !it.more }.forEachIndexed { n, sense ->
+        var visible = 0
+        list.forEachIndexed { index, sense ->
+            if (!all && sense.more) return@forEachIndexed
+            val n = visible++
+            val source = "$key.$index"
             Row {
                 Text(
                     if (depth % 2 == 0) "${n + 1}" else "${'a' + n % 26}",
@@ -170,15 +180,15 @@ private fun Senses(list: List<Sense>, all: Boolean, depth: Int, reader: Reader) 
                     color = faint, style = MaterialTheme.typography.bodyMedium,
                 )
                 Column(Modifier.weight(1f).alignByBaseline(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    WordText(sense.gloss, reader.tap, label = sense.label, style = MaterialTheme.typography.bodyLarge)
-                    for (example in sense.examples) {
-                        WordText(
-                            example, reader.tap, color = faint,
+                    DefinitionText(source, preview, reader, sense.gloss, label = sense.label)
+                    sense.examples.forEachIndexed { i, example ->
+                        DefinitionText(
+                            "$source:e$i", preview, reader, example, color = faint,
                             style = MaterialTheme.typography.bodyMedium.copy(fontStyle = FontStyle.Italic),
                         )
                     }
                     Related(sense.similar, sense.opposite, reader)
-                    if (sense.sub.isNotEmpty()) Senses(sense.sub, all, depth + 1, reader)
+                    if (sense.sub.isNotEmpty()) Senses(sense.sub, all, depth + 1, reader, source, preview)
                 }
             }
         }
@@ -187,8 +197,8 @@ private fun Senses(list: List<Sense>, all: Boolean, depth: Int, reader: Reader) 
 
 @Composable
 private fun Related(similar: List<String>, opposite: List<String>, reader: Reader, general: Boolean = false) {
-    if (similar.isNotEmpty()) RelatedWords(if (general) "Also similar" else "Similar", similar, { reader.tap(it, false) })
-    if (opposite.isNotEmpty()) RelatedWords(if (general) "Also opposite" else "Opposite", opposite, { reader.tap(it, false) })
+    if (similar.isNotEmpty()) RelatedWords(if (general) "Also similar" else "Similar", similar, reader::tap)
+    if (opposite.isNotEmpty()) RelatedWords(if (general) "Also opposite" else "Opposite", opposite, reader::tap)
 }
 
 @Composable

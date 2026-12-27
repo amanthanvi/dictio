@@ -20,9 +20,9 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.toMutableStateList
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -49,9 +49,15 @@ private fun LookupSheet(text: String, lexicon: Lexicon, library: Library, done: 
         listOfNotNull(lexicon.resolve(text, maybeStart = true)?.let { Route(it) }).toMutableStateList()
     }
     val route = trail.lastOrNull()
+    val entries = rememberSaveableStateHolder()
+    val back = {
+        entries.removeState(trail.lastIndex)
+        trail.removeAt(trail.lastIndex)
+        Unit
+    }
     val page = remember(route) { route?.let { lexicon.page(it.word, it.stay) } }
     ModalBottomSheet(done) {
-        BackHandler(trail.size > 1) { trail.removeAt(trail.lastIndex) }
+        BackHandler(trail.size > 1, onBack = back)
         if (page == null) {
             Column(Modifier.padding(start = 24.dp, end = 24.dp, bottom = 40.dp), Arrangement.spacedBy(8.dp)) {
                 val words = text.split(Regex("\\s+")).filter { it.isNotEmpty() }
@@ -68,7 +74,7 @@ private fun LookupSheet(text: String, lexicon: Lexicon, library: Library, done: 
         val saved = page.word in library.saved
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), Arrangement.SpaceBetween) {
             if (trail.size > 1) {
-                IconButton({ trail.removeAt(trail.lastIndex) }) { Icon(Icons.Back, "Back") }
+                IconButton(back) { Icon(Icons.Back, "Back") }
             } else {
                 IconButton(done) { Icon(Icons.Close, "Close") }
             }
@@ -76,8 +82,10 @@ private fun LookupSheet(text: String, lexicon: Lexicon, library: Library, done: 
         }
         val show = { word: String, stay: Boolean -> trail += Route(word, stay) }
         val reader = Reader(show) { word, start ->
-            lexicon.resolve(word, start)?.takeIf { it != page.word }?.let { show(it, false) }
+            lexicon.resolve(word, start)?.takeIf { it != page.word }
         }
-        key(trail.size, page.word) { EntryPage(page, saved, reader, PaddingValues(bottom = 40.dp)) }
+        entries.SaveableStateProvider(trail.lastIndex) {
+            EntryPage(page, saved, reader, PaddingValues(bottom = 40.dp))
+        }
     }
 }

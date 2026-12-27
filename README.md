@@ -3,8 +3,8 @@
 An English dictionary and thesaurus for iPhone, iPad and Android. All of it is on the phone: 786,000 words and phrases that you can search as you type, in airplane mode, from the first launch. It is free, with no ads, no account and no tracking.
 
 <p>
-  <img src="docs/screenshots/search.png" width="280" alt="Typing “seren” lists serene with its meaning, then serenity, serenade and serendipity, which is highlighted in yellow because it is saved.">
-  <img src="docs/screenshots/entry.png" width="280" alt="The entry for serendipity in dark mode, with its meanings, related words and origin.">
+  <img src="docs/screenshots/search.png" width="280" alt="Typing “seren” shows the pronunciation and meaning of serene, with a highlighter beside it. The saved word serendipity is marked in yellow below.">
+  <img src="docs/screenshots/entry.png" width="280" alt="The entry for serenity in dark mode. Tapping serene shows its definition beneath the sentence, with a chevron to collapse it.">
 </p>
 
 | | |

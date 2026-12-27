@@ -6,7 +6,7 @@ The page is black ink on plain system background, and one colour: marker yellow.
 
 **Headwords are set in Atkinson Hyperlegible Next ExtraBold.** The Braille Institute drew it to keep similar letters apart (I, l and 1, or rn and m), and a headword is where people check a spelling letter by letter. Everything else uses the system face, so it follows the reader's own text settings.
 
-**The first result is the answer.** It is set larger, with its definition in full. The rows below it are one line each.
+**The first result is the answer.** Give the headword room above the part of speech, pronunciation and full first definition. The highlighter beside it saves the word without moving the cursor. Keep the other matches compact, each with a line of its meaning. Spelling guesses all have equal weight.
 
 **Platform controls stay standard.** Navigation, search fields, toolbars, menus and sheets are the system's own. The identity is in the words.
 
@@ -21,9 +21,9 @@ The page is black ink on plain system background, and one colour: marker yellow.
 - Meanings are numbered in a fixed left gutter. Sub-meanings are lettered.
 - A usage label such as "slang" sits in front of its meaning, in quiet italics. Examples are quiet italics on their own line.
 - Related words are semibold, on the same line as their heading, "Similar" or "Opposite".
-- Every word in a definition can be tapped. Definitions carry no link styling, because everything would be styled.
+- Underline only the word the reader tapped. Its short definition sits below the passage on a neutral background. The chevron folds it down to the headword. The headword opens the full entry.
 - Motion: the marker stroke when saving takes 250 ms. With Reduce Motion on, it appears at once. Everything else is the system's own transition.
 
 ## Wide windows
 
-On an iPad or an unfolded phone, the word list stays beside the entry. Picking from the list replaces the entry. Tapping a word inside an entry opens it on top, so Back returns to where the reader was. The width of the window decides this, never the device, and rotating or folding keeps the reader's place.
+On an iPad or an unfolded phone, the word list stays beside the entry. Picking from the list replaces the entry. Opening a preview's headword or a related word adds a page on top, so Back returns to the passage. The width of the window decides this, never the device, and rotating or folding keeps the reader's place.

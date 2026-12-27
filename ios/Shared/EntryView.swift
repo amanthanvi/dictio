@@ -9,10 +9,21 @@ struct EntryView: View {
 
     @State private var expanded: Set<String> = []
     @State private var missing: String?
+    @State private var preview: InlineDefinition?
 
     private var entry: Entry { page.entry }
 
     var body: some View {
+        ScrollViewReader { scroll in
+            article
+                .onChange(of: preview) {
+                    // With no anchor SwiftUI scrolls only enough to reveal the tray.
+                    if let preview, !preview.collapsed { scroll.scrollTo(preview.source) }
+                }
+        }
+    }
+
+    private var article: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 header
@@ -155,9 +166,9 @@ struct EntryView: View {
     @ViewBuilder
     private func meaning(_ sense: Sense) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            WordText(label: sense.label, text: sense.gloss, open: tapped)
+            prose(sense.gloss, label: sense.label)
             ForEach(sense.examples, id: \.self) { example in
-                WordText(text: example, faint: true, open: tapped).font(.callout).italic()
+                prose(example, example: true)
             }
         }
         .contextMenu {
@@ -244,13 +255,24 @@ struct EntryView: View {
 
     // MARK: Tapping a word
 
-    private func tapped(_ text: String, _ sentenceStart: Bool) {
+    private func prose(_ text: String, label: String = "", example: Bool = false) -> some View {
+        DefinitionText(label: label, text: text, example: example, preview: $preview, resolve: resolve) {
+            open($0, false)
+        }
+    }
+
+    private func resolve(_ text: String, _ sentenceStart: Bool) -> String? {
+        missing = nil
         guard let word = Lexicon.shared.resolve(text, maybeStart: sentenceStart) else {
             missing = text
             AccessibilityNotification.Announcement("No entry for \(text)").post()
-            return
+            return nil
         }
-        if word != page.word { open(word, false) }
+        return word == page.word ? nil : word
+    }
+
+    private func tapped(_ text: String, _ sentenceStart: Bool) {
+        if let word = resolve(text, sentenceStart) { open(word, false) }
     }
 
     @ViewBuilder

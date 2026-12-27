@@ -9,7 +9,7 @@ struct EntryScreen: View {
     var newSearch: (() -> Void)?
 
     @State private var page: Page?
-    @State private var speaker = AVSpeechSynthesizer()
+    @State private var speaker: AVSpeechSynthesizer?
 
     init(route: Route, open: @escaping (Route) -> Void, newSearch: (() -> Void)?) {
         self.route = route
@@ -55,6 +55,9 @@ struct EntryScreen: View {
     }
 
     private func say(_ word: String) {
+        // Most readers never ask for speech. Don't initialize it on every push.
+        let speaker = self.speaker ?? AVSpeechSynthesizer()
+        self.speaker = speaker
         let speech = AVSpeechUtterance(string: word)
         let language = AVSpeechSynthesisVoice.currentLanguageCode()
         speech.voice = AVSpeechSynthesisVoice(language: language.hasPrefix("en") ? language : "en-US")

@@ -1,16 +1,19 @@
 //! Suggestions as you type, and finding the entry for a selected word.
 
-use std::cmp::Reverse;
+use std::{cmp::Reverse, ops::Range};
 
-use fst::{IntoStreamer, Streamer};
+use fst::{Automaton, IntoStreamer, Streamer};
 use serde::Serialize;
 
 use crate::automaton::{Glob, Typo};
 use crate::pack::{ALIAS, Pack, Record, unpack};
+use crate::share::share;
 use crate::text::{key, trim_selection};
 
 /// How far below its base word an inflected form ranks in suggestions.
 const FORM_PENALTY: i32 = 30;
+/// The score of a form that is as rare as can be.
+const LOWEST: i32 = -FORM_PENALTY;
 /// How far another spelling of the query, such as `Polish` for "polish", rises.
 const SPELLING_BONUS: i32 = 20;
 /// Longest selection worth looking up, in characters.
@@ -28,6 +31,9 @@ pub struct Hit {
     pub word: String,
     pub pos: String,
     pub gloss: String,
+    /// A pronunciation shared by all senses, only for the leading result.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ipa: Option<String>,
     /// The hit is only a form of another word, and `gloss` says which.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub form: bool,
@@ -46,7 +52,7 @@ impl Pack {
             let plain = query.trim_end_matches('?').trim_end();
             let asked = Some(plain).filter(|p| !p.contains(['*', '?'])).map(|p| self.exact(p, &key(p), true));
             let first = asked.and_then(|ids| ids.first().copied());
-            let mut hits: Vec<Hit> = first.and_then(|id| self.hit(id)).into_iter().collect();
+            let mut hits: Vec<Hit> = first.and_then(|id| self.answer(id)).into_iter().collect();
             self.matching(&query, first, &mut hits, limit);
             if !hits.is_empty() {
                 return Suggestions { hits, guess: false };
@@ -59,7 +65,7 @@ impl Pack {
         // The word as typed comes first. Other spellings of it get a lift, but an
         // obscure one, such as the gene SET under "set", still has to rank.
         let exact = self.exact(&query, &k, true).first().copied();
-        let mut hits: Vec<Hit> = exact.and_then(|id| self.hit(id)).into_iter().collect();
+        let mut hits: Vec<Hit> = exact.and_then(|id| self.answer(id)).into_iter().collect();
         let spellings = self.ids(&k);
         let score = |id: u32| {
             let rank = i32::from(self.ranks()[id as usize] & !ALIAS);
@@ -77,11 +83,10 @@ impl Pack {
     /// Summaries for known headwords, such as saved ones. Words that this
     /// edition does not have are left out.
     pub fn rows<'a>(&self, words: impl Iterator<Item = &'a str>) -> Vec<Hit> {
-        words
-            .filter_map(|w| {
-                self.hit(self.spelled(w)?)
-            })
-            .collect()
+        words.filter_map(|w| {
+            let id = self.spelled(w)?;
+            Some(self.to_hit(&self.record(id)?, id, false))
+        }).collect()
     }
 
     /// Finds the entry for text selected in a definition or another app.
@@ -211,13 +216,68 @@ impl Pack {
     }
 
     fn matching(&self, pattern: &str, listed: Option<u32>, hits: &mut Vec<Hit>, limit: usize) {
+        /// The first pass is for words that score at least this, about one in
+        /// thirteen. The choice affects only speed.
+        const COMMON: i32 = 40;
+        /// Shares of the dictionary, enough to keep slow and fast cores busy.
+        const PARTS: u32 = 32;
         let Some(glob) = Glob::new(pattern) else { return };
-        let mut ids = Vec::new();
-        let mut found = self.keys().search(&glob).into_stream();
-        while let Some((_, value)) = found.next() {
-            ids.extend(unpack(value).filter(|&id| Some(id) != listed));
+        let part = |n: usize| (u64::from(self.len()) * n as u64 / u64::from(PARTS)) as u32;
+        let search = |floor: i32| {
+            let found = share(PARTS as usize, |n| self.walk(&glob, floor, part(n)..part(n + 1)));
+            found.into_iter().flatten().filter(|&id| Some(id) != listed).collect::<Vec<u32>>()
+        };
+        // Enough common words leave no room for rarer ones.
+        let mut ids = search(COMMON);
+        if ids.len() < limit * 2 {
+            ids = search(LOWEST);
         }
         self.extend(hits, self.top(ids.into_iter(), |id| self.score(id), limit * 2), limit);
+    }
+
+    /// The ids in `part` that match and score at least `floor`, in order.
+    ///
+    /// This is `Map::search`, except that it passes over the branches of the key
+    /// index without a word that scores enough. Ids are in key order, so a
+    /// branch holds the ids from its own first one up to that of the next.
+    fn walk(&self, glob: &Glob, floor: i32, part: Range<u32>) -> Vec<u32> {
+        struct Branch {
+            node: usize,
+            value: u64,
+            end: u32,
+            state: u64,
+        }
+        let keys = self.keys().as_fst();
+        let wanted = |id: &u32| self.score(*id) >= floor;
+        let wanted_from = |id: u32| (id..part.end).find(wanted).unwrap_or(u32::MAX);
+        let mut next = wanted_from(part.start);
+        let mut ids = Vec::new();
+        let mut branches = vec![Branch { node: keys.root().addr(), value: 0, end: self.len(), state: glob.start() }];
+        while let Some(Branch { node, value, mut end, state }) = branches.pop() {
+            let first = unpack(value).start;
+            if next < first {
+                next = wanted_from(first);
+            }
+            if next >= end {
+                continue;
+            }
+            let node = keys.node(node);
+            if node.is_final() && glob.is_match(&state) {
+                let found = unpack(value + node.final_output().value());
+                ids.extend(found.filter(|id| part.contains(id)).filter(wanted));
+            }
+            // Last to first, so that the first is on top.
+            for i in (0..node.len()).rev() {
+                let step = node.transition(i);
+                let value = value + step.out.value();
+                let state = glob.accept(&state, step.inp);
+                if glob.can_match(&state) {
+                    branches.push(Branch { node: step.addr, value, end, state });
+                }
+                end = unpack(value).start;
+            }
+        }
+        ids
     }
 
     /// Close spellings: "definately" finds *definitely*.
@@ -231,12 +291,11 @@ impl Pack {
         };
         let typo = Typo::new(k, max);
         let mut found: Vec<(i32, u32)> = Vec::new();
-        let mut stream = self.keys().search(&typo).into_stream();
-        while let Some((candidate, value)) = stream.next() {
-            let candidate = std::str::from_utf8(candidate).unwrap_or_default();
-            let Some(distance) = typo.distance(candidate) else { continue };
+        let mut stream = self.keys().search_with_state(&typo).into_stream();
+        while let Some((candidate, value, state)) = stream.next() {
+            let Some(distance) = typo.distance(&state) else { continue };
             // First letters are rarely wrong, and common words are likelier meant.
-            let same_start = candidate.as_bytes().first() == k.as_bytes().first();
+            let same_start = candidate.first() == k.as_bytes().first();
             let cost = i32::from(distance) * 45 + if same_start { 0 } else { 25 };
             found.extend(unpack(value).map(|id| (self.score(id) - cost, id)));
         }
@@ -256,7 +315,7 @@ impl Pack {
             if self.is_alias(id) && self.bases(&record).iter().any(|b| hits.iter().any(|h| h.word == *b)) {
                 continue;
             }
-            hits.push(self.to_hit(&record, id));
+            hits.push(self.to_hit(&record, id, hits.is_empty()));
         }
     }
 
@@ -272,14 +331,34 @@ impl Pack {
         out
     }
 
-    fn hit(&self, id: u32) -> Option<Hit> {
-        self.record(id).map(|r| self.to_hit(&r, id))
+    fn answer(&self, id: u32) -> Option<Hit> {
+        self.record(id).map(|r| self.to_hit(&r, id, true))
     }
 
-    fn to_hit(&self, record: &Record, id: u32) -> Hit {
+    fn to_hit(&self, record: &Record, id: u32, first: bool) -> Hit {
         let (pos, gloss) = record.preview().split_once('\t').unwrap_or_default();
-        Hit { word: record.display().into(), pos: pos.into(), gloss: gloss.into(), form: self.is_alias(id) }
+        let form = self.is_alias(id);
+        let ipa = if first && !form { pronunciation(record.json()) } else { None };
+        Hit { word: record.display().into(), pos: pos.into(), gloss: gloss.into(), form, ipa }
     }
+}
+
+/// Read just the pronunciation while we already have the record. This saves
+/// both apps a second lookup and decoding a full page on every keystroke.
+fn pronunciation(json: &str) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Entry {
+        #[serde(default)]
+        ipa: Vec<Ipa>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Ipa {
+        #[serde(default)]
+        region: String,
+        text: String,
+    }
+    let Ipa { region, text } = serde_json::from_str::<Entry>(json).ok()?.ipa.into_iter().next()?;
+    Some(if region.is_empty() { text } else { format!("{region} {text}") })
 }
 
 /// The base word an entry redirects to.

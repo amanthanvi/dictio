@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollToNodeAction
@@ -20,6 +21,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.geometry.Offset
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -44,6 +47,16 @@ class LexiconTest {
         for ((typed, word) in listOf("ephem" to "ephemeral", "take of" to "take off", "Polish" to "Polish", "polish" to "polish")) {
             assertEquals(word, lexicon.suggest(typed).hits.first().word)
         }
+    }
+
+    @Test fun onlyTheAnswerIncludesASharedPronunciation() {
+        val hits = lexicon.suggest("seren").hits
+        val pronunciation = lexicon.page("serene")!!.entry.ipa.first()
+        assertEquals(pronunciation.region + " " + pronunciation.text, hits.first().ipa)
+        assertTrue(hits.drop(1).all { it.ipa == null })
+        assertNull(lexicon.suggest("lead").hits.first().ipa)
+        assertNull(lexicon.suggest("went").hits.first().ipa)
+        assertNull(lexicon.rows(listOf("serene")).first().ipa)
     }
 
     @Test fun misspellingsAreGuessed() {
@@ -121,6 +134,41 @@ class LibraryTest {
 class FlowTest {
     @get:Rule val app = createAndroidComposeRule<MainActivity>()
 
+    @Test fun saveTheFirstAnswerWithoutLeavingSearch() {
+        context.library.setSaved("serenity", false)
+        val field = app.onNode(hasSetTextAction())
+        field.performTextInput("serenity")
+        app.waitUntil(5_000) { app.onAllNodesWithText("serenity").fetchSemanticsNodes().isNotEmpty() }
+        app.onNodeWithContentDescription("Highlight and save serenity").performClick()
+        assertTrue("serenity" in context.library.saved)
+        field.assertIsFocused().assertTextContains("serenity")
+        app.onNodeWithContentDescription("Remove highlight from serenity").performClick()
+        assertFalse("serenity" in context.library.saved)
+    }
+
+    @Test fun inlineDefinitionFoldsAndSurvivesNavigation() {
+        app.onNode(hasSetTextAction()).performTextInput("serene")
+        app.onNode(hasSetTextAction()).performImeAction()
+        val text = "Calm, peaceful, unruffled."
+        app.waitUntil(5_000) { app.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+        app.waitForIdle()
+        fun tapCalm() = app.onNodeWithText(text).performTouchInput { click(Offset(width * 0.08f, height / 2f)) }
+        tapCalm()
+        val open = app.onNodeWithContentDescription("Open calm")
+        val collapse = app.onNodeWithContentDescription("Collapse definition")
+        collapse.performClick()
+        open.assertExists()
+        app.activityRule.scenario.recreate()
+        app.onNodeWithContentDescription("Expand definition").performClick()
+        open.performClick()
+        app.waitForIdle()
+        app.onNodeWithContentDescription("Back").performClick()
+        app.waitForIdle()
+        collapse.assertExists()
+        tapCalm()
+        open.assertDoesNotExist()
+    }
+
     @Test fun typeOpenSaveAndSearchAgain() {
         context.library.setSaved("serendipity", false)
         val field = app.onNode(hasSetTextAction())
@@ -165,6 +213,15 @@ class FlowTest {
         follow("banker")
         repeat(3) { app.onNodeWithContentDescription("Back").performClick(); app.waitForIdle() }
         app.onNode(hasSetTextAction()).assertTextContains("banker")
+    }
+
+    @Test fun submitLeadingWildcardOpensTheBestMatch() {
+        val field = app.onNode(hasSetTextAction())
+        field.performTextInput("*ology")
+        field.performImeAction()
+        app.waitUntil(5_000) { app.onAllNodesWithText("technology").fetchSemanticsNodes().isNotEmpty() }
+        app.onNodeWithContentDescription("Back").assertExists()
+        app.onNodeWithText("technology").assertExists()
     }
 
     @Test fun theSearchKeyOpensWhatWasTyped() {

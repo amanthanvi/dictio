@@ -7,6 +7,8 @@ Dictio is an English dictionary and thesaurus for iPhone, iPad and Android. The 
 - The app opens with the cursor in the search field.
 - Results update with each letter. The word as typed comes first, then words that start with it, most common first. Each result shows its meaning. The first is set larger and shows it in full.
 - Capitals, accents, apostrophes and hyphens do not matter for finding a word. They decide the order when several words differ only by them, as *polish* and *Polish* do.
+- The first match includes a pronunciation when the meanings share one. Its highlighter saves or removes the word without leaving search.
+- Pressing Search opens the best match for the current query once. Editing or clearing the query, leaving search or choosing a result cancels a pending submission.
 - When nothing starts with the query, close spellings are offered and labelled as guesses.
 - `?` stands for one letter and `*` for any number.
 - A word or phrase that is mostly crude or offensive can be found, but is not suggested early, and is never listed as a related word of one that is not.
@@ -17,7 +19,8 @@ Dictio is an English dictionary and thesaurus for iPhone, iPad and Android. The 
 - Each part of speech shows up to four meanings. The rest are one tap away. Obsolete, rare, dialectal, slang and offensive meanings come after everyday ones and carry their label.
 - A word that is only a form of another opens that word and says so: *went* opens *go*, and *recieve* opens *receive*.
 - A page names the words that look the same but for capitals or accents: *polish* and *Polish*.
-- Every word in a definition or example can be tapped to look it up.
+- Tapping a word in a definition or example shows its meaning beneath the passage. A second tap dismisses it. Tapping another word replaces it.
+- The chevron collapses or expands the definition. Tapping its headword opens the full entry. Back returns to the same passage with the preview in place.
 - Related words appear under the meaning they belong to. The Thesaurus section adds synonym sets, each with its own description.
 - An entry also shows pronunciation, origin, and the nearest common words in the alphabet. The phone's own voice can say the word, unless its pronunciation depends on the meaning.
 - Each entry links to its Wiktionary page, which is also where to correct a mistake.
@@ -25,7 +28,7 @@ Dictio is an English dictionary and thesaurus for iPhone, iPad and Android. The 
 ## Saved and recent words
 
 - Saving a word highlights it wherever it appears.
-- Opened words are listed under Recent. Recording can be turned off and the list cleared. Typed text is never recorded.
+- Opened entries are listed under Recent. Recording can be turned off and the list cleared. Typed text and inline previews are never recorded.
 - Saved words can be exported as a CSV file, which names the source of each meaning.
 - Both lists are stored only on the device. Saved words are part of the device backup, which the owner controls. Recent words are excluded from it.
 

@@ -71,7 +71,7 @@ data class Suggestions(val hits: List<Hit> = emptyList(), val guess: Boolean = f
 
 /** [form] means only a form of another word, as [gloss] explains. */
 @Serializable
-data class Hit(val word: String, val pos: String = "", val gloss: String = "", val form: Boolean = false)
+data class Hit(val word: String, val pos: String = "", val gloss: String = "", val form: Boolean = false, val ipa: String? = null)
 
 @Serializable
 data class Page(

@@ -18,6 +18,7 @@ struct Hit: Decodable, Equatable, Identifiable {
     var gloss: String
     /// Only a form of another word, as `gloss` explains.
     var form: Bool
+    var ipa: String?
     var id: String { word }
 }
 

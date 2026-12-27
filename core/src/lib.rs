@@ -6,6 +6,7 @@ mod ffi;
 mod jni;
 pub mod pack;
 pub mod search;
+mod share;
 pub mod text;
 
 pub use pack::Pack;

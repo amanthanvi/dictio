@@ -2,6 +2,12 @@
 
 use fst::Automaton;
 
+/// Most edits a [`Typo`] can allow.
+const MAX_EDITS: usize = 2;
+/// Lengths of the word that are within reach of a text: up to two letters
+/// shorter, and up to two longer.
+const BAND: usize = 2 * MAX_EDITS + 1;
+
 /// Matches keys within `max` edits of a word, where an edit is an insertion,
 /// deletion, substitution or swap of two neighbouring letters.
 pub struct Typo<'a> {
@@ -9,24 +15,28 @@ pub struct Typo<'a> {
     max: u8,
 }
 
-#[derive(Clone)]
+/// Edit distances between the text read so far and the start of the word. Item
+/// `n` is for its first `read + n - MAX_EDITS` letters. Any other length is out
+/// of reach, as is a distance above the limit, which is kept as `max + 1`.
+#[derive(Clone, Copy)]
 pub struct TypoState {
-    /// Edit distances for the text read so far, and for one letter less.
-    row: Vec<u8>,
-    previous: Vec<u8>,
+    row: [u8; BAND],
+    /// The same for one letter less.
+    previous: [u8; BAND],
+    read: usize,
     last: u8,
 }
 
 impl<'a> Typo<'a> {
     pub fn new(word: &'a str, max: u8) -> Self {
+        assert!(usize::from(max) <= MAX_EDITS);
         Typo { word: word.as_bytes(), max }
     }
 
-    /// Distance between the word and `other`, or `None` beyond the limit.
-    pub fn distance(&self, other: &str) -> Option<u8> {
-        let end = other.bytes().fold(self.start(), |s, b| self.accept(&s, b));
-        let d = end.row[self.word.len()];
-        (d <= self.max).then_some(d)
+    /// Distance between the word and the text read, or `None` beyond the limit.
+    pub fn distance(&self, s: &TypoState) -> Option<u8> {
+        let whole = (self.word.len() + MAX_EDITS).checked_sub(s.read)?;
+        s.row.get(whole).copied().filter(|&d| d <= self.max)
     }
 }
 
@@ -34,11 +44,16 @@ impl Automaton for Typo<'_> {
     type State = TypoState;
 
     fn start(&self) -> TypoState {
-        TypoState { row: (0..=self.word.len() as u8).collect(), previous: Vec::new(), last: 0 }
+        let far = self.max + 1;
+        let row = std::array::from_fn(|n| match n.checked_sub(MAX_EDITS) {
+            Some(length) if length <= self.word.len() => far.min(length as u8),
+            _ => far,
+        });
+        TypoState { row, previous: [far; BAND], read: 0, last: 0 }
     }
 
     fn is_match(&self, s: &TypoState) -> bool {
-        s.row[self.word.len()] <= self.max
+        self.distance(s).is_some()
     }
 
     fn can_match(&self, s: &TypoState) -> bool {
@@ -46,17 +61,25 @@ impl Automaton for Typo<'_> {
     }
 
     fn accept(&self, s: &TypoState, byte: u8) -> TypoState {
-        let mut row = Vec::with_capacity(s.row.len());
-        row.push(s.row[0].saturating_add(1));
-        for i in 1..s.row.len() {
-            let same = self.word[i - 1] == byte;
-            let mut d = (s.row[i - 1] + u8::from(!same)).min(s.row[i] + 1).min(row[i - 1] + 1);
-            if i > 1 && !s.previous.is_empty() && self.word[i - 2] == byte && self.word[i - 1] == s.last {
-                d = d.min(s.previous[i - 2] + 1);
+        let far = self.max + 1;
+        let read = s.read + 1;
+        let mut row = [far; BAND];
+        for n in 0..BAND {
+            let Some(length) = (read + n).checked_sub(MAX_EDITS).filter(|&l| l <= self.word.len()) else { continue };
+            // One letter more in the text, then one letter more in the word.
+            let mut d = s.row.get(n + 1).map_or(far, |d| d + 1);
+            if n > 0 {
+                d = d.min(row[n - 1] + 1);
             }
-            row.push(d.min(self.max + 1));
+            if length > 0 {
+                d = d.min(s.row[n] + u8::from(self.word[length - 1] != byte));
+            }
+            if length > 1 && self.word[length - 2] == byte && self.word[length - 1] == s.last {
+                d = d.min(s.previous[n] + 1);
+            }
+            row[n] = d.min(far);
         }
-        TypoState { row, previous: s.row.clone(), last: byte }
+        TypoState { row, previous: s.row, read, last: byte }
     }
 }
 
@@ -152,14 +175,63 @@ mod tests {
 
     #[test]
     fn typo_counts_each_kind_of_edit_once() {
-        let t = Typo::new("receive", 2);
-        assert_eq!(t.distance("receive"), Some(0));
-        assert_eq!(t.distance("recieve"), Some(1), "swap");
-        assert_eq!(t.distance("receve"), Some(1), "deletion");
-        assert_eq!(t.distance("receivve"), Some(1), "insertion");
-        assert_eq!(t.distance("deceive"), Some(1), "substitution");
-        assert_eq!(t.distance("relive"), Some(2));
-        assert_eq!(t.distance("banana"), None);
+        let distance = |text: &str| {
+            let t = Typo::new("receive", 2);
+            t.distance(&text.bytes().fold(t.start(), |s, b| t.accept(&s, b)))
+        };
+        assert_eq!(distance("receive"), Some(0));
+        assert_eq!(distance("recieve"), Some(1), "swap");
+        assert_eq!(distance("receve"), Some(1), "deletion");
+        assert_eq!(distance("receivve"), Some(1), "insertion");
+        assert_eq!(distance("deceive"), Some(1), "substitution");
+        assert_eq!(distance("relive"), Some(2));
+        assert_eq!(distance("banana"), None);
+    }
+
+    /// The whole table of distances, as in a textbook.
+    fn plain_distance(a: &[u8], b: &[u8]) -> usize {
+        let mut d = vec![vec![0; b.len() + 1]; a.len() + 1];
+        for i in 0..=a.len() {
+            for j in 0..=b.len() {
+                d[i][j] = match (i, j) {
+                    (0, _) | (_, 0) => i + j,
+                    _ => {
+                        let substituted = d[i - 1][j - 1] + usize::from(a[i - 1] != b[j - 1]);
+                        let mut least = substituted.min(d[i - 1][j] + 1).min(d[i][j - 1] + 1);
+                        if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                            least = least.min(d[i - 2][j - 2] + 1);
+                        }
+                        least
+                    }
+                };
+            }
+        }
+        d[a.len()][b.len()]
+    }
+
+    #[test]
+    fn typo_agrees_with_the_whole_table() {
+        // Every text of up to seven letters from an alphabet of three.
+        let mut texts = vec![String::new()];
+        let mut i = 0;
+        while texts[i].len() < 7 {
+            for letter in ["a", "b", "c"] {
+                texts.push(format!("{}{letter}", texts[i]));
+            }
+            i += 1;
+        }
+        for word in ["", "a", "ab", "aba", "abca", "aabbc", "abcabc"] {
+            for max in 0..=2 {
+                let t = Typo::new(word, max);
+                for text in &texts {
+                    // `None` once the search would have given up.
+                    let end = text.bytes().try_fold(t.start(), |s, b| t.can_match(&s).then(|| t.accept(&s, b)));
+                    let found = end.and_then(|s| t.distance(&s)).map(usize::from);
+                    let want = plain_distance(word.as_bytes(), text.as_bytes());
+                    assert_eq!(found, Some(want).filter(|&d| d <= max.into()), "{word:?} {text:?} within {max}");
+                }
+            }
+        }
     }
 
     #[test]

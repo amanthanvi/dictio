@@ -5,7 +5,8 @@ struct WordText: View {
     var label = ""
     var text: String
     var faint = false
-    var open: (_ word: String, _ sentenceStart: Bool) -> Void
+    var selected: Int?
+    var open: (_ word: String, _ sentenceStart: Bool, _ index: Int) -> Void
 
     var body: some View {
         let words = Self.words(in: text)
@@ -15,15 +16,16 @@ struct WordText: View {
             .foregroundStyle(faint ? Color.quiet : .primary)
             .environment(\.openURL, OpenURLAction { url in
                 guard let n = Int(url.lastPathComponent), words.indices.contains(n) else { return .discarded }
-                open(String(text[words[n]]), Self.startsSentence(words[n], in: text))
+                open(String(text[words[n]]), Self.startsSentence(words[n], in: text), n)
                 return .handled
             })
             // One link per word would bury the sentence, so VoiceOver reads it
             // whole and offers the words as actions.
             .accessibilityRepresentation {
                 Text(label.isEmpty ? text : "\(label). \(text)").accessibilityActions {
-                    ForEach(Self.notable(words, in: text), id: \.self) { word in
-                        Button("Look up \(word)") { open(word, false) }
+                    ForEach(Self.notable(words, in: text), id: \.self) { n in
+                        let word = String(text[words[n]])
+                        Button("Look up \(word)") { open(word, Self.startsSentence(words[n], in: text), n) }
                     }
                 }
             }
@@ -36,6 +38,7 @@ struct WordText: View {
             out += AttributedString(text[end..<word.lowerBound])
             var link = AttributedString(text[word])
             link.link = URL(string: "dictio:/\(n)")
+            if n == selected { link.underlineStyle = .single }
             out += link
             end = word.upperBound
         }
@@ -51,9 +54,12 @@ struct WordText: View {
         return ".!?".contains(before)
     }
 
-    nonisolated private static func notable(_ words: [Range<String.Index>], in text: String) -> [String] {
+    nonisolated private static func notable(_ words: [Range<String.Index>], in text: String) -> [Int] {
         var seen = Set<String>()
-        return words.map { String(text[$0]) }.filter { $0.count > 4 && seen.insert($0.lowercased()).inserted }.prefix(12).map { $0 }
+        return Array(words.indices.filter {
+            let word = text[words[$0]]
+            return word.count > 4 && seen.insert(word.lowercased()).inserted
+        }.prefix(12))
     }
 }
 

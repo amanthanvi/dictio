@@ -19,6 +19,16 @@ struct LexiconTests {
         #expect(lexicon.suggest(typed).hits.prefix(6).contains { $0.word == expected })
     }
 
+    @Test func onlyTheAnswerIncludesASharedPronunciation() throws {
+        let hits = lexicon.suggest("seren").hits
+        let pronunciation = try #require(lexicon.page("serene")?.entry.ipa.first)
+        #expect(hits.first?.ipa == "\(pronunciation.region) \(pronunciation.text)")
+        #expect(hits.dropFirst().allSatisfy { $0.ipa == nil })
+        #expect(lexicon.suggest("lead").hits.first?.ipa == nil)
+        #expect(lexicon.suggest("went").hits.first?.ipa == nil)
+        #expect(lexicon.rows(["serene"]).first?.ipa == nil)
+    }
+
     @Test func misspellingsAreGuessed() {
         let found = lexicon.suggest("acommodatoin")
         #expect(found.guess)

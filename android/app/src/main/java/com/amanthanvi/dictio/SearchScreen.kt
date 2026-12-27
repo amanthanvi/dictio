@@ -38,11 +38,15 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -93,22 +97,51 @@ fun SearchScreen(search: Search, selected: String?, open: (String) -> Unit, abou
     val library = LocalContext.current.library
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
+    val scope = rememberCoroutineScope()
+    val currentOpen by rememberUpdatedState(open)
     val shelf = search.shelf
     val term = search.query.trim()
 
     // Most searches take microseconds. Patterns and misspellings scan the whole index, so none of
     // them run on the main thread. The old results stay until the new ones are in.
-    val results by produceState<Pair<String, Suggestions>?>(null, term) {
-        value = if (term.isEmpty()) null else term to withContext(Dispatchers.Default) { lexicon.suggest(term) }
+    var found by remember(search, lexicon, scope) { mutableStateOf<SearchResult?>(null) }
+    val controller = remember(search, lexicon, scope) {
+        SearchController(
+            scope = scope,
+            suggest = { query -> withContext(Dispatchers.Default) { lexicon.suggest(query) } },
+            onOpen = { currentOpen(it) },
+            onResult = { found = it },
+        )
+    }
+    var observedSelected by remember(controller) { mutableStateOf(selected) }
+
+    DisposableEffect(controller) {
+        onDispose { controller.dispose() }
+    }
+    SideEffect {
+        controller.onQueryChanged(search.query)
+        if (observedSelected != selected) {
+            observedSelected = selected
+            controller.onSelectionChanged(selected)
+        }
+    }
+
+    val openResult: (String) -> Unit = { word ->
+        controller.onSelectionChanged(word)
+        currentOpen(word)
+    }
+    val openAbout: () -> Unit = {
+        controller.cancelPendingSubmit()
+        about()
     }
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { if (term.isEmpty()) ShelfPicker(shelf) { search.shelf = it } },
+            if (term.isEmpty()) TopAppBar(
+                title = { ShelfPicker(shelf) { search.shelf = it } },
                 actions = {
-                    if (term.isEmpty() && shelf == Shelf.Saved && library.saved.isNotEmpty()) ExportButton(library.saved, lexicon)
-                    IconButton(about) { Icon(Icons.Info, "About Dictio") }
+                    if (shelf == Shelf.Saved && library.saved.isNotEmpty()) ExportButton(library.saved, lexicon)
+                    IconButton(openAbout) { Icon(Icons.Info, "About Dictio") }
                 },
             )
         },
@@ -122,17 +155,22 @@ fun SearchScreen(search: Search, selected: String?, open: (String) -> Unit, abou
                     search.wantsFocus = false
                 }
             }
-            SearchField(search.query, { search.query = it }, Modifier.focusRequester(focus)) {
-                // The list may still be a letter behind, and then the engine is asked directly.
-                val current = results?.takeIf { it.first == term }?.second ?: lexicon.suggest(term, limit = 1)
-                current.hits.firstOrNull()?.let { open(it.word) }
+            SearchField(
+                search.query,
+                {
+                    search.query = it
+                    controller.onQueryChanged(it)
+                },
+                Modifier.focusRequester(focus),
+            ) {
+                controller.submit(search.query)
             }
         },
     ) { inner ->
-        val found = results
+        val current = found
         when {
-            term.isEmpty() -> ShelfList(shelf, selected, inner, open)
-            found != null -> Results(found.first, found.second, selected, inner, open)
+            term.isEmpty() -> ShelfList(shelf, selected, inner, openResult)
+            current != null -> Results(current.term, current.suggestions, selected, inner, openResult)
         }
     }
 }
@@ -240,20 +278,37 @@ private fun HitRow(
             Modifier.weight(1f).padding(start = 20.dp, end = if (remove == null) 20.dp else 0.dp, top = if (first) 14.dp else 10.dp, bottom = if (first) 16.dp else 10.dp),
             Arrangement.spacedBy(if (first) 6.dp else 3.dp),
         ) {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Headword(hit.word, if (first) 28.sp else 18.sp, saved, Modifier.alignByBaseline())
+            if (first) {
+                val library = LocalContext.current.library
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Headword(hit.word, 36.sp, saved, Modifier.weight(1f).padding(end = 8.dp))
+                    IconButton({ library.setSaved(hit.word, !saved) }) {
+                        Icon(Icons.Highlight, if (saved) "Remove highlight from ${hit.word}" else "Highlight and save ${hit.word}")
+                    }
+                }
+                AnswerDetails(hit)
+            } else FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Headword(hit.word, 18.sp, saved, Modifier.alignByBaseline())
                 Text(hit.pos, Modifier.alignByBaseline(), faint, style = MaterialTheme.typography.bodySmall)
             }
             Text(
                 hit.gloss,
                 color = if (first) MaterialTheme.colorScheme.onSurface else faint,
                 style = if (first) MaterialTheme.typography.bodyLarge else MaterialTheme.typography.bodyMedium,
-                maxLines = if (first) 5 else 1, overflow = TextOverflow.Ellipsis,
+                maxLines = if (first) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis,
             )
         }
         if (remove != null) IconButton(remove) { Icon(Icons.Close, "Remove ${hit.word}", tint = faint) }
     }
     HorizontalDivider(Modifier.widthIn(max = 640.dp).padding(horizontal = 20.dp))
+}
+
+@Composable
+private fun AnswerDetails(hit: Hit) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (hit.pos.isNotEmpty()) Text(hit.pos.substringBefore(','), Modifier.alignByBaseline(), fontWeight = FontWeight.Medium, style = MaterialTheme.typography.bodyMedium)
+        hit.ipa?.let { Text(it, Modifier.alignByBaseline(), MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium) }
+    }
 }
 
 @Composable
@@ -265,7 +320,7 @@ private fun Notes(content: @Composable () -> Unit) {
 @Composable
 private fun EmptyShelf(shelf: Shelf, edition: Edition) = Notes {
     if (shelf == Shelf.Saved) {
-        Text("Highlight a word on its page and it is kept here.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("Highlight a word in search or on its page to keep it here.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         return@Notes
     }
     Text(

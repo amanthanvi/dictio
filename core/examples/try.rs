@@ -55,7 +55,12 @@ fn time(pack: &Pack) {
     let typos = ["definately", "acommodate", "seperate", "neccessary", "wierdnesss", "occurence", "embarass"];
     let mut i = 0;
     report("a misspelt word", Box::new(|| { i += 1; pack.suggest(typos[i % typos.len()], 20); }), 70);
-    let globs = ["c?t", "*ology", "?????z", "b*k*r", "un*able"];
+    let globs = ["c?t", "?????z", "b*k*r", "un*able"];
     let mut i = 0;
-    report("a pattern", Box::new(|| { i += 1; pack.suggest(globs[i % globs.len()], 40); }), 30);
+    report("a pattern", Box::new(|| { i += 1; pack.suggest(globs[i % globs.len()], 40); }), 40);
+    // The slowest searches: any word may match, and in the second set few common ones do.
+    for (name, globs) in [("an ending", ["*ology", "*ness", "*ough"]), ("a rare ending", ["*zzle", "*phobia", "*mancy"])] {
+        let mut i = 0;
+        report(name, Box::new(|| { i += 1; pack.suggest(globs[i % globs.len()], 40); }), 30);
+    }
 }

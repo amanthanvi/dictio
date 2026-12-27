@@ -40,7 +40,7 @@ fn pack(block: usize) -> Pack {
         ("went", 100 | ALIAS, r#"{"see":[["go","simple past of go"]],"words":[{"parts":[]}]}"#.into()),
         ("&", 20, entry("And.")),
     ];
-    let mut items: Vec<write::Item> = words
+    let items = words
         .iter()
         .map(|(w, rank, json)| write::Item {
             key: key(w),
@@ -50,11 +50,15 @@ fn pack(block: usize) -> Pack {
             json: json.clone(),
         })
         .collect();
+    write(items, block)
+}
+
+fn write(mut items: Vec<write::Item>, block: usize) -> Pack {
     items.sort_by(|a, b| a.key.cmp(&b.key));
     let blocks: Vec<_> = write::blocks(&items, block)
         .into_iter()
         .map(|(first, b)| {
-            let frame = ruzstd::encoding::compress_to_vec(&b[..], ruzstd::encoding::CompressionLevel::Fastest);
+            let frame = zstd::bulk::compress(&b, 1).unwrap();
             (first, b.len(), frame)
         })
         .collect();
@@ -136,6 +140,110 @@ fn patterns_find_words_by_shape() {
     assert_eq!(words(&p, "*ly"), ["definitely"]);
     assert_eq!(words(&p, "cat?"), ["cat"], "a question, with nothing of that shape but its plural");
     assert_eq!(words(&p, "went?")[0], "went");
+}
+
+#[test]
+fn rare_words_fill_the_places_that_forms_leave() {
+    let found = pack(200).suggest("*o*", 11).hits.into_iter().map(|h| h.word).collect::<Vec<_>>();
+    // Twelve common words match, but colour and colours lead to color.
+    let common = ["go", "one", "color", "dog", "take off", "polish", "well-known", "one's", "catalogue", "Polish"];
+    assert_eq!(found[..10], common);
+    assert_eq!(found[10..], ["dog's dinner"]);
+}
+
+/// A few thousand made-up words of every rarity: many share an ending, a key
+/// or a beginning, and some are forms of others.
+fn crowded() -> Pack {
+    let mut seed = 11u32;
+    let mut random = |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed as usize % n
+    };
+    let parts = ["a", "b", "ba", "an", "olo", "gy", "ð", "字", "s", "o", " ", "ing"];
+    let mut words: Vec<String> = (0..4_000)
+        .map(|_| (0..=random(5)).map(|_| parts[random(parts.len())]).collect::<String>().trim().to_owned())
+        .filter(|w| !w.is_empty())
+        .collect();
+    words.extend(words.iter().step_by(9).map(|w| w.to_uppercase()).collect::<Vec<_>>());
+    words.sort();
+    words.dedup();
+    let items = words.iter().enumerate().map(|(i, w)| {
+        // Forms lead to a near neighbour, which most patterns find as well.
+        let base = &words[i.saturating_sub(1 + random(3))];
+        let form = random(2) == 0 && base != w;
+        write::Item {
+            key: key(w),
+            rank: random(90) as u8 | if form { ALIAS } else { 0 },
+            display: w.clone(),
+            preview: format!("noun\tabout {w}"),
+            json: if form { redirect(base, "form") } else { entry("A word.") },
+        }
+    });
+    write(items.collect(), 500)
+}
+
+/// What a pattern should find, by looking at every word in the dictionary.
+fn matches_by_hand(p: &Pack, pattern: &str, limit: usize) -> Vec<String> {
+    fn fits(pattern: &[char], text: &[char]) -> bool {
+        match pattern.split_first() {
+            None => text.is_empty(),
+            Some(('*', rest)) => (0..=text.len()).any(|n| fits(rest, &text[n..])),
+            Some((p, rest)) => text.split_first().is_some_and(|(t, text)| (*p == '?' || p == t) && fits(rest, text)),
+        }
+    }
+    let pattern: Vec<char> = pattern.chars().collect();
+    let score = |id: u32| i32::from(p.ranks()[id as usize] & !ALIAS) - if p.is_alias(id) { 30 } else { 0 };
+    let first = |id: u32| {
+        let json: Value = serde_json::from_str(p.record(id).unwrap().json()).unwrap();
+        json["see"][0][0].as_str().map(str::to_owned)
+    };
+    let mut ids: Vec<u32> = (0..p.len())
+        .filter(|&id| fits(&pattern, &key(p.record(id).unwrap().display()).chars().collect::<Vec<_>>()))
+        .collect();
+    ids.sort_by_key(|&id| (-score(id), id));
+    let mut found: Vec<String> = Vec::new();
+    for id in ids.into_iter().take(limit * 2) {
+        let (mut bases, mut next) = (Vec::new(), first(id).filter(|_| p.is_alias(id)));
+        while let Some(base) = next.filter(|b| bases.len() < 3 && !bases.contains(b)) {
+            next = p.spelled(&base).filter(|&id| p.is_alias(id)).and_then(first);
+            bases.push(base);
+        }
+        if found.len() < limit && !bases.iter().any(|b| found.contains(b)) {
+            found.push(p.record(id).unwrap().display().to_owned());
+        }
+    }
+    found
+}
+
+#[test]
+fn patterns_find_exactly_what_a_full_reading_would() {
+    let p = crowded();
+    for pattern in [
+        "*ology", "*olo*", "*ing", "*s", "a*", "b*gy", "*a*b*", "?a*", "?b", "??a", "*ð", "?ð*", "*字?", "o*o", "*ologying", "*ba *",
+        "an?s", "*sss*", "gy*olo", "*?ing",
+    ] {
+        for limit in [1, 4, 15, 40, 150, 5_000] {
+            let found: Vec<String> = p.suggest(pattern, limit).hits.into_iter().map(|h| h.word).collect();
+            let expected = matches_by_hand(&p, pattern, limit);
+            assert!(!expected.is_empty(), "{pattern} tests nothing");
+            assert_eq!(found, expected, "{pattern} up to {limit}");
+        }
+    }
+}
+
+#[test]
+fn lookups_at_the_same_time_do_not_disturb_each_other() {
+    let p = crowded();
+    let queries = ["a", "b", "an", "olo", "*ing", "*gy", "s?*", "ologyx", "basn", "oo"];
+    let answers = |p: &Pack| queries.map(|q| p.suggest(q, 40));
+    let alone = answers(&p);
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| (0..5).for_each(|_| assert_eq!(answers(&p), alone)));
+        }
+    });
 }
 
 #[test]

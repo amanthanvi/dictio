@@ -18,11 +18,20 @@ final class DictioUITests: XCTestCase {
         result.tap()
 
         let save = app.buttons["Highlight and save"]
-        if save.waitForExistence(timeout: 10) { save.tap() }
-        XCTAssertTrue(app.buttons["Remove highlight"].waitForExistence(timeout: 10))
+        let remove = app.buttons["Remove highlight"]
+        if !remove.exists {
+            XCTAssertTrue(save.waitForExistence(timeout: 10))
+            save.tap()
+        }
+        XCTAssertTrue(remove.waitForExistence(timeout: 10))
 
-        app.buttons["New search"].tap()
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+        if app.searchFields.firstMatch.exists {
+            app.buttons["Clear text"].tap()
+        } else {
+            app.buttons["New search"].tap()
+            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+        }
+        XCTAssertTrue(app.buttons["Saved"].waitForExistence(timeout: 10))
         app.buttons["Saved"].tap()
         XCTAssertTrue(app.buttons.containing(NSPredicate(format: "label BEGINSWITH 'serendipity'")).firstMatch.waitForExistence(timeout: 10))
     }
@@ -38,13 +47,75 @@ final class DictioUITests: XCTestCase {
         }
     }
 
+    func testSaveFirstAnswerWithoutNavigating() {
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 20))
+        app.typeText("serenity")
+        let save = app.buttons["Highlight and save serenity"]
+        let remove = app.buttons["Remove highlight from serenity"]
+        let wasSaved = !save.waitForExistence(timeout: 3)
+        let action = wasSaved ? remove : save
+        let undo = wasSaved ? save : remove
+        XCTAssertTrue(action.waitForExistence(timeout: 5))
+        action.tap()
+        XCTAssertTrue(undo.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
+        XCTAssertEqual(app.searchFields.firstMatch.value as? String, "serenity")
+        undo.tap()
+        XCTAssertTrue(action.waitForExistence(timeout: 5))
+    }
+
+    func testInlineLookupFoldsAndSurvivesOpeningTheWord() {
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 20))
+        app.typeText("serene\n")
+        let meaning = app.scrollViews.staticTexts["Calm, peaceful, unruffled."].firstMatch
+        XCTAssertTrue(meaning.waitForExistence(timeout: 10))
+        // Tap the first word of this known, single-line definition.
+        let firstWord = meaning.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.5))
+        firstWord.tap()
+        let open = app.buttons["Open calm"]
+        let collapse = app.buttons["Collapse definition"]
+        let expand = app.buttons["Expand definition"]
+        XCTAssertTrue(collapse.waitForExistence(timeout: 5))
+        collapse.tap()
+        XCTAssertTrue(expand.waitForExistence(timeout: 5))
+        XCTAssertTrue(open.exists)
+        expand.tap()
+        XCTAssertTrue(collapse.waitForExistence(timeout: 5))
+        open.tap()
+        XCTAssertTrue(app.staticTexts["calm"].firstMatch.waitForExistence(timeout: 5))
+        app.navigationBars.buttons["Back"].firstMatch.tap()
+        XCTAssertTrue(collapse.waitForExistence(timeout: 5))
+        firstWord.tap()
+        XCTAssertTrue(open.waitForNonExistence(timeout: 5))
+    }
+
+    func testSubmitLeadingWildcardOpensTheBestMatch() {
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 20))
+        app.typeText("*ology\n")
+        XCTAssertTrue(app.scrollViews.staticTexts["technology"].firstMatch.waitForExistence(timeout: 10))
+        if !app.searchFields.firstMatch.exists {
+            app.buttons["New search"].tap()
+            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+            app.typeText("serene")
+            XCTAssertTrue(app.buttons["Highlight and save serene"].waitForExistence(timeout: 5)
+                          || app.buttons["Remove highlight from serene"].exists)
+        }
+    }
+
     func testTheBestMatchIsInFullView() {
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 20))
         for (letters, word) in [("run", "run, "), ("ning", "running, "), (" water", "running water, ")] {
             app.typeText(letters)
             let match = app.buttons.containing(NSPredicate(format: "label BEGINSWITH %@", word)).firstMatch
             XCTAssertTrue(match.waitForExistence(timeout: 10), word)
-            XCTAssertGreaterThanOrEqual(match.frame.minY, app.navigationBars.firstMatch.frame.maxY - 1, word)
+            let field = app.searchFields.firstMatch.frame
+            XCTAssertTrue(match.isHittable)
+            // The sidebar's field sits above the results, the phone's below.
+            if field.midY < app.frame.midY / 2 {
+                XCTAssertGreaterThanOrEqual(match.frame.minY, field.maxY - 1, word)
+            } else {
+                XCTAssertLessThanOrEqual(match.frame.maxY, field.minY, word)
+            }
         }
     }
 

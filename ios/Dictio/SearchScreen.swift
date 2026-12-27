@@ -12,11 +12,13 @@ struct RootScreen: View {
     @Environment(\.horizontalSizeClass) private var width
     @State private var trail: [Route] = []
     @State private var search = Search()
+    @FocusState private var searchFocused: Bool
 
     var body: some View {
         if width == .regular {
             NavigationSplitView {
-                SearchScreen(search: search, selected: trail.first?.word, open: select)
+                SearchScreen(search: search, inSidebar: true, selected: trail.first?.word, open: select)
+                    .searchFocused($searchFocused)
                     .navigationSplitViewColumnWidth(min: 300, ideal: 360, max: 420)
             } detail: {
                 NavigationStack(path: Binding(get: { Array(trail.dropFirst()) }, set: { trail = trail.prefix(1) + $0 })) {
@@ -33,8 +35,16 @@ struct RootScreen: View {
             .background { Button("Search", action: startOver).keyboardShortcut("f").hidden() }
         } else {
             NavigationStack(path: $trail) {
-                SearchScreen(search: search, selected: nil, open: select)
-                    .navigationDestination(for: Route.self) { EntryScreen(route: $0, open: drillIn, newSearch: startOver) }
+                SearchScreen(search: search, inSidebar: false, selected: nil, open: select)
+                    .searchFocused($searchFocused)
+                    .navigationDestination(for: Route.self) { route in
+                        EntryScreen(route: route, open: drillIn, newSearch: startOver)
+                            .onDisappear {
+                                // Wait for the navigation transition to finish. Return
+                                // leaves the field presented but without a cursor.
+                                if trail.isEmpty && search.query.isEmpty { searchFocused = true }
+                            }
+                    }
             }
         }
     }
@@ -49,42 +59,21 @@ struct RootScreen: View {
     }
 
     private func startOver() {
-        if width != .regular { trail = [] }
         search.query = ""
-        search.active = true
+        if width == .regular {
+            searchFocused = true
+        } else {
+            trail = []
+        }
     }
-}
-
-@MainActor @Observable
-final class Search {
-    enum Shelf: String, CaseIterable {
-        case recent = "Recent", saved = "Saved"
-    }
-
-    var query = ""
-    var active = true
-    var shelf = Shelf.recent
-    private(set) var results: Suggestions?
-    /// What `results` are for, as they can be a letter behind.
-    private var answered = ""
-
-    func answer(_ term: String, with found: Suggestions) {
-        results = term.isEmpty ? nil : found
-        answered = term
-    }
-
-    var best: String? {
-        let current = answered == term ? results : Lexicon.shared.suggest(term, limit: 1)
-        return current?.hits.first?.word
-    }
-
-    var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 }
 
 struct SearchScreen: View {
     @Environment(Library.self) private var library
     @Environment(\.scenePhase) private var scenePhase
     @Bindable var search: Search
+    // The sidebar itself has compact size class, even on a wide iPad.
+    let inSidebar: Bool
     /// The word open beside the list, if there is room for one.
     var selected: String?
     var open: (String) -> Void
@@ -95,6 +84,7 @@ struct SearchScreen: View {
         content
             .navigationTitle(search.term.isEmpty ? search.shelf.rawValue : "Search")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarVisibility(!inSidebar && !search.term.isEmpty ? .hidden : .automatic, for: .navigationBar)
             .toolbar { toolbar }
             .searchable(text: $search.query, isPresented: $search.active, prompt: "Look up a word")
             // The bar stays put, so that nothing jumps when typing starts.
@@ -102,15 +92,14 @@ struct SearchScreen: View {
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .onSubmit(of: .search) {
-                if let best = search.best { open(best) }
+                if let best = search.submit() { open(best) }
             }
-            .task(id: search.term) {
-                // Most searches take microseconds. Patterns and misspellings scan
-                // the whole index, so none of them run on the main thread.
-                let term = search.term
-                let found = await Task.detached(priority: .userInitiated) { Lexicon.shared.suggest(term) }.value
-                if !Task.isCancelled { search.answer(term, with: found) }
+            .task(id: search.request) { [request = search.request] in
+                if let request, let best = await search.perform(request) { open(best) }
             }
+            .onAppear { search.resetSubmission() }
+            .onDisappear { search.cancelPendingSubmit() }
+            .onChange(of: selected) { search.resetSubmission(selected: selected) }
             .onChange(of: scenePhase) { if scenePhase == .active { library.reload() } }
             .sheet(isPresented: $showsAbout) { AboutScreen() }
     }
@@ -119,8 +108,8 @@ struct SearchScreen: View {
     private var content: some View {
         if search.term.isEmpty {
             shelfList
-        } else if let results = search.results {
-            ResultList(term: search.term, results: results, selected: selected, open: open)
+        } else if let displayed = search.displayed {
+            ResultList(term: displayed.term, results: displayed.results, selected: selected, open: openWord)
         } else {
             Color.clear
         }
@@ -142,9 +131,9 @@ struct SearchScreen: View {
                         .accessibilityLabel("Export saved words")
                 }
             }
-        }
-        ToolbarItem(placement: .topBarTrailing) {
-            Button("About Dictio", systemImage: "info.circle") { showsAbout = true }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("About Dictio", systemImage: "info.circle") { showsAbout = true }
+            }
         }
     }
 
@@ -157,11 +146,16 @@ struct SearchScreen: View {
             if words.isEmpty {
                 ScrollView { EmptyShelf(saved: saved) }
             } else {
-                WordList(words: words, selected: selected, open: open, remove: remove)
+                WordList(words: words, selected: selected, open: openWord, remove: remove)
                     .id(search.shelf)
             }
         }
         .scrollDismissesKeyboard(.immediately)
+    }
+
+    private func openWord(_ word: String) {
+        search.cancelPendingSubmit()
+        open(word)
     }
 
     private func remove(_ word: String) {
@@ -188,9 +182,28 @@ private struct ResultList: View {
                             .listRowSeparator(.hidden)
                     }
                     ForEach(results.hits) { hit in
-                        Button { open(hit.word) } label: {
-                            HitRow(hit: hit, first: hit == results.hits.first && !results.guess, saved: library.isSaved(hit.word))
+                        let first = hit.word == results.hits.first?.word && !results.guess
+                        let saved = library.isSaved(hit.word)
+                        ZStack(alignment: .topTrailing) {
+                            Button { open(hit.word) } label: {
+                                HitRow(hit: hit, first: first, saved: saved)
+                            }
+                            if first {
+                                Button {
+                                    library.setSaved(hit.word, !saved)
+                                } label: {
+                                    Image(systemName: "highlighter")
+                                        .symbolVariant(saved ? .fill : .none)
+                                        .font(.title3)
+                                        .frame(width: 44, height: 44)
+                                        .contentShape(.rect)
+                                }
+                                .accessibilityLabel(saved ? "Remove highlight from \(hit.word)" : "Highlight and save \(hit.word)")
+                                .sensoryFeedback(.selection, trigger: saved)
+                            }
                         }
+                        .buttonStyle(.plain)
+                        .listRowSeparator(first ? .hidden : .automatic, edges: .top)
                         .listRowBackground(hit.word == selected ? Color(.secondarySystemFill) : nil)
                     }
                 }
@@ -247,14 +260,23 @@ struct HitRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: first ? 6 : 3) {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .firstTextBaseline, spacing: 10) { headword.lineLimit(1); pos }
-                VStack(alignment: .leading, spacing: 2) { headword; pos }
+            if first {
+                headword.padding(.trailing, 48)
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: 10) { details }
+                    VStack(alignment: .leading, spacing: 2) { details }
+                }
+                .font(.subheadline)
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: 10) { headword.lineLimit(1); pos }
+                    VStack(alignment: .leading, spacing: 2) { headword; pos }
+                }
             }
             Text(hit.gloss)
                 .font(first ? .body : .subheadline)
                 .foregroundStyle(first ? Color.primary : .quiet)
-                .lineLimit(first ? 5 : 1)
+                .lineLimit(first ? nil : 1)
         }
         .padding(.vertical, first ? 6 : 1)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -263,7 +285,12 @@ struct HitRow: View {
     }
 
     private var headword: some View {
-        Headword(word: hit.word, size: first ? 28 : 18, style: first ? .title : .body, saved: saved)
+        Headword(word: hit.word, size: first ? 36 : 18, style: first ? .largeTitle : .body, saved: saved)
+    }
+
+    @ViewBuilder private var details: some View {
+        if let part = hit.pos.split(separator: ",").first { Text(part).fontWeight(.medium) }
+        if let ipa = hit.ipa { Text(ipa).foregroundStyle(Color.quiet) }
     }
 
     private var pos: some View {
@@ -278,7 +305,7 @@ private struct EmptyShelf: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             if saved {
-                Text("Highlight a word on its page and it is kept here.")
+                Text("Highlight a word in search or on its page to keep it here.")
             } else {
                 Text("\(Lexicon.shared.edition.headwords.formatted()) words and phrases, all on this device.")
                     .font(.title3.weight(.semibold))

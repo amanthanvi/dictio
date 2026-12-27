@@ -8,6 +8,9 @@ import androidx.compose.ui.unit.dp
 
 /** The Material Symbols (outlined, 24 dp) that the app uses. Apache License 2.0, Google. */
 object Icons {
+    val Forward = icon("chevron_right", "M504-480 320-664l56-56 240 240-240 240-56-56 184-184Z", mirrored = true)
+    val Expand = icon("expand_more", "M480-344 240-584l56-56 184 184 184-184 56 56-240 240Z")
+    val Collapse = icon("expand_less", "M480-504 296-320l-56-56 240-240 240 240-56 56-184-184Z")
     val Back = icon("arrow_back", "m313-440 224 224-57 56-320-320 320-320 57 56-224 224h487v80H313Z", mirrored = true)
     val Search = icon("search", "M784-120 532-372q-30 24-69 38t-83 14q-109 0-184.5-75.5T120-580q0-109 75.5-184.5T380-840q109 0 184.5 75.5T640-580q0 44-14 83t-38 69l252 252-56 56ZM380-400q75 0 127.5-52.5T560-580q0-75-52.5-127.5T380-760q-75 0-127.5 52.5T200-580q0 75 52.5 127.5T380-400Z")
     val Close = icon("close", "m256-200-56-56 224-224-224-224 56-56 224 224 224-224 56 56-224 224 224 224-56 56-224-224-224 224Z")

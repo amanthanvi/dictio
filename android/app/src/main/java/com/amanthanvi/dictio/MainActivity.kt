@@ -177,9 +177,8 @@ private fun EntryScreen(route: Route, back: (() -> Unit)?, open: (String, Boolea
                     messages.currentSnackbarData?.dismiss()
                     messages.showSnackbar("No entry for “$text”")
                 }
-            } else if (found != page.word) {
-                open(found, false)
             }
+            found?.takeIf { it != page.word }
         }
         EntryPage(page, saved, reader, inner.plusBottom(96))
     }

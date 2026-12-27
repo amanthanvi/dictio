@@ -187,25 +187,36 @@ impl Pack {
         Some(Record { display: (start, a), preview: (a + 1, b), json: (b + 1, end), block })
     }
 
-    fn block(&self, n: usize) -> Option<Arc<Vec<u8>>> {
+    fn cached(&self, n: usize) -> Option<Arc<Vec<u8>>> {
         let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(i) = cache.iter().position(|(k, _)| *k == n) {
-            let hit = cache.remove(i);
-            cache.push(hit.clone());
-            return Some(hit.1);
+        let i = cache.iter().position(|(k, _)| *k == n)?;
+        let hit = cache.remove(i);
+        cache.push(hit.clone());
+        Some(hit.1)
+    }
+
+    fn block(&self, n: usize) -> Option<Arc<Vec<u8>>> {
+        if let Some(block) = self.cached(n) {
+            return Some(block);
         }
+        // Unpacked without the lock, so that lookups do not wait for each other.
         let at = |b: usize| self.header.data + u64_at(&self.map, self.header.index + b * 8) as usize;
         let frame = self.map.get(at(n)..at(n + 1))?;
         let mut size = [0; 4];
         size.copy_from_slice(frame.get(..4)?);
-        let mut out = vec![0; u32::from_le_bytes(size) as usize];
-        let wrote = ruzstd::decoding::FrameDecoder::new().decode_all(&frame[4..], &mut out).ok()?;
-        out.truncate(wrote);
-        let block = Arc::new(out);
-        if cache.len() == CACHED_BLOCKS {
-            cache.remove(0);
+        let size = u32::from_le_bytes(size) as usize;
+        let out = zstd::bulk::decompress(&frame[4..], size).ok()?;
+        if out.len() != size {
+            return None;
         }
-        cache.push((n, block.clone()));
+        let block = Arc::new(out);
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.iter().all(|(k, _)| *k != n) {
+            if cache.len() == CACHED_BLOCKS {
+                cache.remove(0);
+            }
+            cache.push((n, block.clone()));
+        }
         Some(block)
     }
 }
