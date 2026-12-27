@@ -13,7 +13,7 @@
 //! Ids are assigned in key order. A prefix is therefore a contiguous id range,
 //! and alphabetical neighbours are neighbouring ids.
 
-use std::{fs::File, io, sync::Arc, sync::Mutex};
+use std::{collections::{HashMap, VecDeque}, fs::File, io, sync::{Arc, Mutex}};
 
 use fst::{IntoStreamer, Map, Streamer};
 use memmap2::{Mmap, MmapOptions};
@@ -24,6 +24,10 @@ pub const HEADER_LEN: usize = 8 + 9 * 8;
 pub const ALIAS: u8 = 0x80;
 
 const CACHED_BLOCKS: usize = 24;
+/// Decoded records kept for repeats: forms and neighbours as the reader types.
+/// Bounded by both count and bytes so long entries cannot grow the cache.
+const CACHED_RECORDS: usize = 2048;
+const CACHED_RECORD_BYTES: usize = 3 * 1024 * 1024;
 
 struct Header {
     meta: (usize, usize),
@@ -52,29 +56,54 @@ pub struct Pack {
     keys: Map<Region>,
     header: Header,
     cache: Mutex<Vec<(usize, Arc<Vec<u8>>)>>,
+    records: Mutex<RecordCache>,
 }
 
 /// One headword: its exact spelling, a one-line summary, and its JSON.
+#[derive(Clone)]
 pub struct Record {
-    block: Arc<Vec<u8>>,
-    display: (usize, usize),
-    preview: (usize, usize),
-    json: (usize, usize),
+    bytes: Arc<[u8]>,
+    display_end: usize,
+    preview_end: usize,
 }
 
 impl Record {
-    fn part(&self, (a, b): (usize, usize)) -> &str {
-        std::str::from_utf8(&self.block[a..b]).unwrap_or_default()
-    }
     pub fn display(&self) -> &str {
-        self.part(self.display)
+        std::str::from_utf8(&self.bytes[..self.display_end]).unwrap_or_default()
     }
     /// Parts of speech and the first meaning, separated by a tab.
     pub fn preview(&self) -> &str {
-        self.part(self.preview)
+        std::str::from_utf8(&self.bytes[self.display_end + 1..self.preview_end]).unwrap_or_default()
     }
     pub fn json(&self) -> &str {
-        self.part(self.json)
+        std::str::from_utf8(&self.bytes[self.preview_end + 1..]).unwrap_or_default()
+    }
+}
+
+/// A page of suggestions can touch more blocks than the block cache holds.
+/// Copy only the requested records. FIFO keeps hits read-only and misses
+/// constant-time even after many unrelated searches.
+#[derive(Default)]
+struct RecordCache {
+    by_id: HashMap<u32, Record>,
+    order: VecDeque<u32>,
+    bytes: usize,
+}
+
+impl RecordCache {
+    fn insert(&mut self, id: u32, record: &Record) {
+        let size = record.bytes.len();
+        // Another lookup can finish decompressing the same record first.
+        if size > CACHED_RECORD_BYTES || self.by_id.contains_key(&id) {
+            return;
+        }
+        while self.order.len() >= CACHED_RECORDS || self.bytes + size > CACHED_RECORD_BYTES {
+            let oldest = self.order.pop_front().unwrap();
+            self.bytes -= self.by_id.remove(&oldest).unwrap().bytes.len();
+        }
+        self.by_id.insert(id, record.clone());
+        self.order.push_back(id);
+        self.bytes += size;
     }
 }
 
@@ -116,7 +145,7 @@ impl Pack {
         }
         let region = Region { map: map.clone(), start: header.keys.0, end: header.keys.0 + header.keys.1 };
         let keys = Map::new(region).map_err(|_| corrupt("bad key index"))?;
-        Ok(Pack { map, keys, header, cache: Mutex::new(Vec::new()) })
+        Ok(Pack { map, keys, header, cache: Mutex::new(Vec::new()), records: Mutex::default() })
     }
 
     pub fn meta(&self) -> &str {
@@ -166,6 +195,9 @@ impl Pack {
         if id >= self.len() {
             return None;
         }
+        if let Some(record) = self.records.lock().unwrap_or_else(|e| e.into_inner()).by_id.get(&id).cloned() {
+            return Some(record);
+        }
         let firsts = self.header.index + (self.header.blocks + 1) * 8;
         let first = |b: usize| u32_at(&self.map, firsts + b * 4);
         // The last block whose first id is not past `id`.
@@ -182,9 +214,11 @@ impl Pack {
         let start = base + u32_at(&block, nth * 4) as usize;
         let end = base + u32_at(&block, nth * 4 + 4) as usize;
         let bytes = block.get(start..end)?;
-        let a = start + bytes.iter().position(|&b| b == 0)?;
-        let b = a + 1 + block[a + 1..end].iter().position(|&b| b == 0)?;
-        Some(Record { display: (start, a), preview: (a + 1, b), json: (b + 1, end), block })
+        let display_end = bytes.iter().position(|&b| b == 0)?;
+        let preview_end = display_end + 1 + bytes[display_end + 1..].iter().position(|&b| b == 0)?;
+        let record = Record { bytes: bytes.into(), display_end, preview_end };
+        self.records.lock().unwrap_or_else(|e| e.into_inner()).insert(id, &record);
+        Some(record)
     }
 
     fn cached(&self, n: usize) -> Option<Arc<Vec<u8>>> {
@@ -224,6 +258,25 @@ impl Pack {
 pub fn unpack(value: u64) -> std::ops::Range<u32> {
     let first = (value >> 8) as u32;
     first..first + (value & 0xFF) as u32
+}
+
+#[test]
+fn record_cache_bounds_payload_and_handles_concurrent_inserts() {
+    let mut cache = RecordCache::default();
+    let record = |size| Record { bytes: vec![0; size].into(), display_end: 0, preview_end: 1 };
+    let small = record(8);
+    for id in 0..=CACHED_RECORDS as u32 {
+        cache.insert(id, &small);
+        cache.insert(id, &small);
+    }
+    assert_eq!(cache.bytes, CACHED_RECORDS * 8);
+    assert_eq!(cache.order.len(), CACHED_RECORDS);
+    assert!(!cache.by_id.contains_key(&0));
+    cache.insert(0, &record(CACHED_RECORD_BYTES));
+    assert_eq!(cache.by_id.len(), 1);
+    cache.insert(1, &record(CACHED_RECORD_BYTES + 1));
+    assert_eq!(cache.bytes, CACHED_RECORD_BYTES);
+    assert!(cache.by_id.contains_key(&0));
 }
 
 fn u32_at(bytes: &[u8], at: usize) -> u32 {

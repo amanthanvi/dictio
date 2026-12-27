@@ -1,5 +1,6 @@
 package com.amanthanvi.dictio
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -7,7 +8,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.wrapContentHeight
-import androidx.compose.foundation.clickable
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -28,6 +28,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
@@ -58,33 +59,40 @@ fun WordText(
 ) {
     val faint = MaterialTheme.colorScheme.onSurfaceVariant
     val lead = if (label.isEmpty()) 0 else label.length + 2
-    val words = remember(text) { words(text) }
+    // Regex matching is deferred until a word is tapped, underlined, or queried by accessibility.
+    val matches = remember(text) { lazy(LazyThreadSafetyMode.NONE) { words(text) } }
     val shown = remember(text, label, faint, selected) {
-        buildAnnotatedString {
-            if (label.isNotEmpty()) withStyle(SpanStyle(color = faint, fontStyle = FontStyle.Italic)) { append("$label  ") }
-            append(text)
-            words.firstOrNull { it.range.first == selected }?.let {
-                addStyle(SpanStyle(textDecoration = TextDecoration.Underline), lead + it.range.first, lead + it.range.last + 1)
+        if (label.isEmpty() && selected == null) {
+            AnnotatedString(text)
+        } else {
+            buildAnnotatedString {
+                if (label.isNotEmpty()) withStyle(SpanStyle(color = faint, fontStyle = FontStyle.Italic)) { append("$label  ") }
+                append(text)
+                if (selected != null) {
+                    matches.value.firstOrNull { it.range.first == selected }?.let {
+                        addStyle(SpanStyle(textDecoration = TextDecoration.Underline), lead + it.range.first, lead + it.range.last + 1)
+                    }
+                }
             }
         }
     }
     val tap by rememberUpdatedState(open)
-    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    val layout = remember { arrayOfNulls<TextLayoutResult>(1) }
     Text(
         shown,
         modifier
             .pointerInput(text, label) {
                 detectTapGestures { at ->
-                    val offset = (layout ?: return@detectTapGestures).getOffsetForPosition(at) - lead
+                    val offset = (layout[0] ?: return@detectTapGestures).getOffsetForPosition(at) - lead
                     // A tap past the end of a line reports the nearest letter.
-                    words.firstOrNull { offset in it.range.first..it.range.last + 1 }
+                    matches.value.firstOrNull { offset in it.range.first..it.range.last + 1 }
                         ?.let { tap(it.value, startsSentence(text, it.range.first), it.range.first) }
                 }
             }
             // One target per word would bury the sentence, so TalkBack reads it
             // whole and offers the words as actions.
             .semantics {
-                customActions = words.filter { it.value.length > 4 }.distinctBy { it.value.lowercase() }.take(12)
+                customActions = matches.value.filter { it.value.length > 4 }.distinctBy { it.value.lowercase() }.take(12)
                     .map { match ->
                         CustomAccessibilityAction("Look up ${match.value}") {
                             tap(match.value, startsSentence(text, match.range.first), match.range.first)
@@ -94,7 +102,7 @@ fun WordText(
             },
         color = color,
         style = style,
-        onTextLayout = { layout = it },
+        onTextLayout = { layout[0] = it },
     )
 }
 
@@ -105,24 +113,29 @@ private const val SHOWN = 8
 @Composable
 fun RelatedWords(title: String, words: List<String>, open: (String) -> Unit, modifier: Modifier = Modifier) {
     var expanded by rememberSaveable(words) { mutableStateOf(false) }
-    val visible = if (expanded || words.size <= SHOWN + 1) words else words.take(SHOWN)
+    val visible = remember(words, expanded) {
+        if (expanded || words.size <= SHOWN + 1) words else words.take(SHOWN)
+    }
+    val textStyle = MaterialTheme.typography.bodyMedium
+    val onSurface = MaterialTheme.colorScheme.onSurface
+    val faint = MaterialTheme.colorScheme.onSurfaceVariant
     FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(6.dp), itemVerticalAlignment = Alignment.CenterVertically) {
         Text(
             title, Modifier.padding(end = 4.dp).clearAndSetSemantics {},
-            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = textStyle, color = faint,
         )
         for (word in visible) {
-            WordButton(word, "$title: $word", MaterialTheme.colorScheme.onSurface) { open(word) }
+            WordButton(word, "$title: $word", onSurface, textStyle) { open(word) }
         }
         if (visible.size < words.size) {
             val hidden = words.size - visible.size
-            WordButton("+$hidden", "$hidden more", MaterialTheme.colorScheme.onSurfaceVariant) { expanded = true }
+            WordButton("+$hidden", "$hidden more", faint, textStyle) { expanded = true }
         }
     }
 }
 
 @Composable
-private fun WordButton(text: String, description: String, color: Color, onClick: () -> Unit) {
+private fun WordButton(text: String, description: String, color: Color, style: TextStyle, onClick: () -> Unit) {
     Text(
         text,
         Modifier
@@ -133,6 +146,6 @@ private fun WordButton(text: String, description: String, color: Color, onClick:
             .padding(horizontal = 4.dp),
         color = color,
         fontWeight = FontWeight.SemiBold,
-        style = MaterialTheme.typography.bodyMedium,
+        style = style,
     )
 }

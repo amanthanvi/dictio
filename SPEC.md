@@ -28,7 +28,7 @@ Dictio is an English dictionary and thesaurus for iPhone, iPad and Android. The 
 ## Saved and recent words
 
 - Saving a word highlights it wherever it appears.
-- Opened entries are listed under Recent. Recording can be turned off and the list cleared. Typed text and inline previews are never recorded.
+- Recent shows the last 200 entries opened. Clear appears beside the list when it has words and asks for confirmation. It preserves Saved and the history preference. About Dictio → Privacy & history lets the reader pause recording without erasing past visits. Typed text and inline previews are never recorded.
 - Saved words can be exported as a CSV file, which names the source of each meaning.
 - Both lists are stored only on the device. Saved words are part of the device backup, which the owner controls. Recent words are excluded from it.
 

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -24,6 +25,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -36,7 +39,7 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
-import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -60,16 +63,15 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 enum class Shelf(val label: String) { Recent("Recent"), Saved("Saved") }
@@ -78,6 +80,8 @@ enum class Shelf(val label: String) { Recent("Recent"), Saved("Saved") }
 class Search(query: String = "", shelf: Shelf = Shelf.Recent) {
     var query by mutableStateOf(query)
     var shelf by mutableStateOf(shelf)
+    // Keep the answer while an entry covers the list. Never put it in the saved state bundle.
+    var result by mutableStateOf<SearchResult?>(null)
     /** Set to put the cursor in the field, which clears it again. */
     var wantsFocus by mutableStateOf(true)
 
@@ -101,16 +105,17 @@ fun SearchScreen(search: Search, selected: String?, open: (String) -> Unit, abou
     val currentOpen by rememberUpdatedState(open)
     val shelf = search.shelf
     val term = search.query.trim()
+    var asksToClear by rememberSaveable { mutableStateOf(false) }
 
     // Most searches take microseconds. Patterns and misspellings scan the whole index, so none of
     // them run on the main thread. The old results stay until the new ones are in.
-    var found by remember(search, lexicon, scope) { mutableStateOf<SearchResult?>(null) }
     val controller = remember(search, lexicon, scope) {
         SearchController(
             scope = scope,
             suggest = { query -> withContext(Dispatchers.Default) { lexicon.suggest(query) } },
             onOpen = { currentOpen(it) },
-            onResult = { found = it },
+            onResult = { search.result = it },
+            initialResult = search.result,
         )
     }
     var observedSelected by remember(controller) { mutableStateOf(selected) }
@@ -137,12 +142,18 @@ fun SearchScreen(search: Search, selected: String?, open: (String) -> Unit, abou
 
     Scaffold(
         topBar = {
-            if (term.isEmpty()) TopAppBar(
+            if (term.isEmpty()) CenterAlignedTopAppBar(
                 title = { ShelfPicker(shelf) { search.shelf = it } },
-                actions = {
-                    if (shelf == Shelf.Saved && library.saved.isNotEmpty()) ExportButton(library.saved, lexicon)
-                    IconButton(openAbout) { Icon(Icons.Info, "About Dictio") }
+                navigationIcon = {
+                    if (shelf == Shelf.Recent && library.recent.isNotEmpty()) {
+                        TextButton({ asksToClear = true }, Modifier.semantics { contentDescription = "Clear recent words" }) {
+                            Text("Clear")
+                        }
+                    } else if (shelf == Shelf.Saved && library.saved.isNotEmpty()) {
+                        ExportButton(library.saved, lexicon)
+                    }
                 },
+                actions = { IconButton(openAbout) { Icon(Icons.Info, "About Dictio") } },
             )
         },
         bottomBar = {
@@ -167,11 +178,24 @@ fun SearchScreen(search: Search, selected: String?, open: (String) -> Unit, abou
             }
         },
     ) { inner ->
-        val current = found
+        val current = search.result
         when {
-            term.isEmpty() -> ShelfList(shelf, selected, inner, openResult)
+            term.isEmpty() -> ShelfList(shelf, selected, inner, openResult) { pattern ->
+                search.query = pattern
+                search.wantsFocus = true
+                controller.onQueryChanged(pattern)
+            }
             current != null -> Results(current.term, current.suggestions, selected, inner, openResult)
         }
+    }
+    if (asksToClear) {
+        AlertDialog(
+            { asksToClear = false },
+            confirmButton = { TextButton({ library.clearRecent(); asksToClear = false }) { Text("Clear history") } },
+            dismissButton = { TextButton({ asksToClear = false }) { Text("Cancel") } },
+            title = { Text("Clear all recent words?") },
+            text = { Text("Your saved words will stay in Saved.") },
+        )
     }
 }
 
@@ -217,7 +241,7 @@ private fun Results(term: String, results: Suggestions, selected: String?, paddi
     // New results start at the top. Coming back to old ones does not.
     var listed by rememberSaveable { mutableStateOf(term) }
     LaunchedEffect(term) {
-        if (listed != term) list.scrollToItem(0)
+        if (listed != term) list.requestScrollToItem(0)
         listed = term
     }
     LazyColumn(Modifier.fillMaxSize(), list, padding, horizontalAlignment = Alignment.CenterHorizontally) {
@@ -231,26 +255,25 @@ private fun Results(term: String, results: Suggestions, selected: String?, paddi
         }
         if (results.guess) item { Notes { Text("Nothing starts with “$term”. Did you mean:") } }
         items(results.hits, key = { it.word }) { hit ->
-            HitRow(hit, first = hit == results.hits.first() && !results.guess, saved = hit.word in library.saved, selected = hit.word == selected) { open(hit.word) }
+            HitRow(hit, first = hit == results.hits.first() && !results.guess, saved = library.isSaved(hit.word), selected = hit.word == selected) { open(hit.word) }
         }
     }
 }
 
 @Composable
-private fun ShelfList(shelf: Shelf, selected: String?, padding: PaddingValues, open: (String) -> Unit) {
+private fun ShelfList(shelf: Shelf, selected: String?, padding: PaddingValues, open: (String) -> Unit, trySearch: (String) -> Unit) {
     val lexicon = LocalContext.current.lexicon
     val library = LocalContext.current.library
     val words = if (shelf == Shelf.Saved) library.saved else library.recent
-    // Up to 200 lookups, so not on the main thread while the app opens.
-    val hits by produceState<Map<String, Hit>?>(null, words) {
-        value = withContext(Dispatchers.Default) { lexicon.rows(words).associateBy { it.word } }
-    }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = padding, horizontalAlignment = Alignment.CenterHorizontally) {
-        if (words.isEmpty()) item { EmptyShelf(shelf, lexicon.edition) }
+        if (words.isEmpty()) item { EmptyShelf(shelf, lexicon.edition, !library.recordsRecent, trySearch) }
         items(words, key = { it }) { word ->
-            val hit = hits?.get(word)
+            // Resolve only rows in view. A visit can reorder Recent without starting them all over.
+            val hit by produceState<Hit?>(Hit(word), word) {
+                value = withContext(Dispatchers.Default) { lexicon.rows(listOf(word)).firstOrNull() }
+            }
             HitRow(
-                hit ?: Hit(word, gloss = if (hits == null) "" else "Not in this edition"), first = false, saved = word in library.saved, selected = word == selected,
+                hit ?: Hit(word, gloss = "Not in this edition"), first = false, saved = library.isSaved(word), selected = word == selected,
                 remove = { if (shelf == Shelf.Saved) library.setSaved(word, false) else library.removeRecent(word) },
                 open = if (hit == null) null else ({ open(word) }),
             )
@@ -318,26 +341,32 @@ private fun Notes(content: @Composable () -> Unit) {
 
 /** Shown before there is anything to list, which is also the first launch. */
 @Composable
-private fun EmptyShelf(shelf: Shelf, edition: Edition) = Notes {
+private fun EmptyShelf(shelf: Shelf, edition: Edition, paused: Boolean, trySearch: (String) -> Unit) = Notes {
+    val faint = MaterialTheme.colorScheme.onSurfaceVariant
     if (shelf == Shelf.Saved) {
-        Text("Highlight a word in search or on its page to keep it here.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Headword("Saved words", 28.sp, false)
+        Text("Tap the highlighter beside a word to save it here.", color = faint)
         return@Notes
     }
-    Text(
-        "%,d words and phrases, all on this device.".format(edition.headwords),
-        style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold,
-    )
-    Text("Tap any word in a definition to look it up.")
-    Text(
-        buildAnnotatedString {
-            val bold = SpanStyle(fontWeight = FontWeight.Bold)
-            append("Stuck on a crossword? Use ? for one letter and * for any number, as in ")
-            withStyle(bold) { append("cr?ss") }
-            append(" or ")
-            withStyle(bold) { append("*ology") }
-            append(".")
-        },
-    )
+    Headword("Dictio", 36.sp, false)
+    Text(if (paused) "Recent words are paused." else "%,d words and phrases, available offline.".format(edition.headwords), color = faint)
+    Column {
+        Example("cr?ss", "One missing letter", trySearch)
+        HorizontalDivider()
+        Example("*ology", "Any number of letters", trySearch)
+    }
+}
+
+@Composable
+private fun Example(pattern: String, meaning: String, trySearch: (String) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable { trySearch(pattern) }.heightIn(min = 56.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Headword(pattern, 18.sp, false, Modifier.widthIn(min = 70.dp))
+        Text(meaning, Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+        Icon(Icons.Forward, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
 }
 
 /**
@@ -355,8 +384,11 @@ fun savedWordsCsv(words: List<String>, lexicon: Lexicon): String {
 @Composable
 private fun ExportButton(words: List<String>, lexicon: Lexicon) {
     val files = LocalContext.current.contentResolver
+    val scope = rememberCoroutineScope()
     val save = rememberLauncherForActivityResult(CreateDocument("text/csv")) { uri ->
-        if (uri != null) files.openOutputStream(uri, "wt")?.use { it.write(savedWordsCsv(words, lexicon).encodeToByteArray()) }
+        if (uri != null) scope.launch(Dispatchers.IO) {
+            files.openOutputStream(uri, "wt")?.use { it.write(savedWordsCsv(words, lexicon).encodeToByteArray()) }
+        }
     }
     IconButton({
         try {

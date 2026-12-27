@@ -2,12 +2,24 @@ import SwiftUI
 
 @main
 struct DictioApp: App {
-    @State private var library = Library()
+    @Environment(\.scenePhase) private var phase
+    @State private var library: Library = {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-isolatedLibrary") {
+            return Library(folder: URL.temporaryDirectory.appending(path: UUID().uuidString))
+        }
+        #endif
+        return Library()
+    }()
 
     var body: some Scene {
         WindowGroup {
             RootScreen()
                 .environment(library)
+                .onChange(of: phase) {
+                    if phase == .active { library.reload() }
+                    if phase == .background { library.finishVisits() }
+                }
                 // The marker is the only colour, so controls are drawn in ink.
                 .tint(.primary)
         }

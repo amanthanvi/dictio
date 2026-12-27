@@ -6,6 +6,7 @@ final class DictioUITests: XCTestCase {
 
     override func setUp() async throws {
         continueAfterFailure = false
+        app.launchArguments.append("-isolatedLibrary")
         app.launch()
     }
 
@@ -40,11 +41,45 @@ final class DictioUITests: XCTestCase {
         let about = app.buttons["About Dictio"]
         XCTAssertTrue(about.waitForExistence(timeout: 10))
         about.tap()
-        for title in ["Privacy policy", "Get support on GitHub"] {
-            let link = app.descendants(matching: .any)[title].firstMatch
-            XCTAssertTrue(link.waitForExistence(timeout: 5), title)
-            XCTAssertTrue(link.isHittable, title)
+        let support = app.descendants(matching: .any)["Get support on GitHub"].firstMatch
+        XCTAssertTrue(support.waitForExistence(timeout: 5))
+        XCTAssertTrue(support.isHittable)
+        XCTAssertFalse(app.switches["Keep recent words"].exists)
+        app.buttons["Privacy & history"].tap()
+        XCTAssertTrue(app.switches["Keep recent words"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["Privacy policy"].firstMatch.isHittable)
+    }
+
+    func testClearFromRecentKeepsSavedAndOffersAnotherSearch() {
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 20))
+        let clear = app.buttons["Clear recent words"].firstMatch
+        XCTAssertFalse(clear.exists)
+        app.typeText("serene\n")
+        let save = app.buttons["Highlight and save"]
+        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        save.tap()
+        if app.searchFields.firstMatch.exists {
+            app.buttons["Clear text"].tap()
+        } else {
+            app.buttons["New search"].tap()
         }
+        XCTAssertTrue(clear.waitForExistence(timeout: 5))
+        clear.tap()
+        let confirm = app.buttons["Clear history"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        if app.buttons["Cancel"].exists {
+            app.buttons["Cancel"].tap()
+            XCTAssertTrue(confirm.waitForNonExistence(timeout: 5))
+            clear.tap()
+        }
+        confirm.tap()
+        XCTAssertTrue(clear.waitForNonExistence(timeout: 5))
+        app.buttons["Saved"].tap()
+        let saved = app.buttons.containing(NSPredicate(format: "label BEGINSWITH 'serene'")).firstMatch
+        XCTAssertTrue(saved.waitForExistence(timeout: 5))
+        app.buttons["Recent"].tap()
+        app.buttons.containing(NSPredicate(format: "label CONTAINS '*ology'")).firstMatch.tap()
+        XCTAssertTrue(app.buttons["Highlight and save technology"].waitForExistence(timeout: 5))
     }
 
     func testSaveFirstAnswerWithoutNavigating() {

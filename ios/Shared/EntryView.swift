@@ -1,14 +1,15 @@
+import Observation
 import SwiftUI
 
 /// The contents of an entry page, shared by the app and its action extension.
 struct EntryView: View {
-    @Environment(Library.self) private var library
     var page: Page
+    var headingVisibility: ((Bool) -> Void)?
     /// Opens an exact headword. `stay` keeps a form such as "went" on its own page.
     var open: (_ word: String, _ stay: Bool) -> Void
 
     @State private var expanded: Set<String> = []
-    @State private var missing: String?
+    @State private var notice = Notice()
     @State private var preview: InlineDefinition?
 
     private var entry: Entry { page.entry }
@@ -24,13 +25,19 @@ struct EntryView: View {
     }
 
     private var article: some View {
-        ScrollView {
+        let blocks = Self.blocks(for: entry, expanded: expanded)
+        let opening = blocks.prefix(Self.openingCount(in: blocks))
+        return ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                header
-                ForEach(Array(entry.words.enumerated()), id: \.offset) { n, homograph in
-                    section(homograph, number: entry.words.count > 1 ? n + 1 : nil)
+                // Keep the opening passage together when Dynamic Type changes
+                // the viewport. Later meanings only need layout as we scroll.
+                VStack(alignment: .leading, spacing: 0) {
+                    header
+                    ForEach(opening) { block in blockView(block) }
                 }
-                thesaurus
+                ForEach(blocks.dropFirst(opening.count)) { block in
+                    blockView(block)
+                }
                 neighbours
                 source
             }
@@ -38,7 +45,85 @@ struct EntryView: View {
             .padding(.horizontal, 20)
             .frame(maxWidth: .infinity)
         }
-        .overlay(alignment: .bottom) { missingNotice }
+        .overlay(alignment: .bottom) { MissingNotice(notice: notice) }
+    }
+
+    // Keep about a screenful together. A short sense may be a single line,
+    // while others have multiple examples and two rows of related words.
+    private static func openingCount(in blocks: [Block]) -> Int {
+        var passages = 0
+        for (index, block) in blocks.prefix(10).enumerated() {
+            if case .sense(let row) = block.kind {
+                passages += 1 + row.sense.examples.count
+                if !row.sense.similar.isEmpty { passages += 1 }
+                if !row.sense.opposite.isEmpty { passages += 1 }
+            } else { passages += 1 }
+            if passages >= 12 { return index + 1 }
+        }
+        return min(10, blocks.count)
+    }
+
+    @ViewBuilder
+    private func blockView(_ block: Block) -> some View {
+        switch block.kind {
+        case .homographHeader(let number):
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                Text(page.word).font(.headword(22, relativeTo: .title2))
+                Text("\(number)").font(.footnote.weight(.semibold)).foregroundStyle(Color.quiet).baselineOffset(8)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
+            .padding(.top, 40)
+
+        case .partHeader(let part, let topPadding):
+            VStack(alignment: .leading, spacing: 4) {
+                Text("\(Text(part.pos).font(.headline))\(part.forms.isEmpty ? "" : "   ")\(Text(part.forms.joined(separator: ", ")).font(.subheadline).foregroundStyle(Color.quiet))")
+                    .accessibilityAddTraits(.isHeader)
+                if !part.ipa.isEmpty { PronunciationLine(ipa: part.ipa) }
+            }
+            .padding(.top, topPadding)
+
+        case .sense(let row):
+            senseView(row)
+                .padding(.leading, row.depth == 0 ? 0 : 30 + CGFloat(row.depth - 1) * 24)
+                .padding(.top, row.topPadding)
+
+        case .moreMeanings(let key, let folded, let isExpanded):
+            Button {
+                if isExpanded { expanded.remove(key) } else { expanded.insert(key) }
+            } label: {
+                HStack(spacing: 5) {
+                    Text(isExpanded ? "Fewer meanings" : "\(folded) more \(folded == 1 ? "meaning" : "meanings")")
+                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down").imageScale(.small).accessibilityHidden(true)
+                }
+                .font(.subheadline.weight(.semibold))
+                .frame(minHeight: 44)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .padding(.leading, 30)
+            .padding(.top, 14)
+
+        case .relatedGroup(let group):
+            related(group).padding(.top, 18)
+
+        case .origin(let text):
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Origin").font(.headline).accessibilityAddTraits(.isHeader)
+                Text(text).font(.callout).foregroundStyle(Color.quiet).textSelection(.enabled)
+            }
+            .padding(.top, 28)
+
+        case .thesaurusHeader:
+            Text("Thesaurus").font(.title3.bold()).accessibilityAddTraits(.isHeader).padding(.top, 44)
+
+        case .moreThesaurus(let remaining):
+            Button { expanded.insert("thesaurus") } label: {
+                Text("\(remaining) more").font(.subheadline.weight(.semibold)).frame(minHeight: 44).contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 18)
+        }
     }
 
     // MARK: Header
@@ -58,8 +143,9 @@ struct EntryView: View {
                 .font(.subheadline)
                 .foregroundStyle(Color.quiet)
             }
-            Headword(word: page.word, size: 40, style: .largeTitle, saved: library.isSaved(page.word))
+            SavedHeadword(word: page.word)
                 .accessibilityAddTraits(.isHeader)
+                .onScrollVisibilityChange(threshold: 0.1) { visible in headingVisibility?(visible) }
             if !entry.ipa.isEmpty {
                 PronunciationLine(ipa: entry.ipa)
             }
@@ -87,123 +173,107 @@ struct EntryView: View {
 
     // MARK: Meanings
 
-    @ViewBuilder
-    private func section(_ homograph: Homograph, number: Int?) -> some View {
-        // The page title already stands over the first.
-        if let number, number > 1 {
-            HStack(alignment: .firstTextBaseline, spacing: 3) {
-                Text(page.word).font(.headword(22, relativeTo: .title2))
-                Text("\(number)").font(.footnote.weight(.semibold)).foregroundStyle(Color.quiet).baselineOffset(8)
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(.isHeader)
-            .padding(.top, 40)
-        }
-        ForEach(Array(homograph.parts.enumerated()), id: \.offset) { n, part in
-            meanings(part, key: "\(number ?? 0).\(n)")
-                .padding(.top, (number ?? 1) > 1 && n == 0 ? 12 : 28)
-        }
-        if !homograph.origin.isEmpty {
+    private func senseView(_ row: SenseRow) -> some View {
+        let sense = row.sense
+        return HStack(alignment: .firstTextBaseline, spacing: 0) {
+            Text(row.mark)
+                .font(.subheadline.monospacedDigit())
+                .foregroundStyle(Color.quiet)
+                .frame(minWidth: row.depth == 0 ? 30 : 24, alignment: .leading)
             VStack(alignment: .leading, spacing: 6) {
-                Text("Origin").font(.headline).accessibilityAddTraits(.isHeader)
-                Text(homograph.origin).font(.callout).foregroundStyle(Color.quiet).textSelection(.enabled)
-            }
-            .padding(.top, 28)
-        }
-    }
-
-    private func meanings(_ part: Part, key: String) -> some View {
-        let all = expanded.contains(key)
-        let folded = part.senses.reduce(0) { $0 + $1.folded }
-        return VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("\(Text(part.pos).font(.headline))\(part.forms.isEmpty ? "" : "   ")\(Text(part.forms.joined(separator: ", ")).font(.subheadline).foregroundStyle(Color.quiet))")
-                    .accessibilityAddTraits(.isHeader)
-                if !part.ipa.isEmpty { PronunciationLine(ipa: part.ipa) }
-            }
-            senses(part.senses, all: all, depth: 0)
-            if folded > 0 {
-                Button {
-                    if all { expanded.remove(key) } else { expanded.insert(key) }
-                } label: {
-                    HStack(spacing: 5) {
-                        Text(all ? "Fewer meanings" : "\(folded) more \(folded == 1 ? "meaning" : "meanings")")
-                        Image(systemName: all ? "chevron.up" : "chevron.down").imageScale(.small).accessibilityHidden(true)
-                    }
-                    .font(.subheadline.weight(.semibold))
-                    .frame(minHeight: 44)
-                    .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .padding(.leading, 30)
-            }
-            ForEach(Array(part.groups.enumerated()), id: \.offset) { _, group in
-                // Unlike the lists under a meaning, these cover the whole word.
-                related(group).padding(.top, 4)
-            }
-        }
-    }
-
-    private func senses(_ list: [Sense], all: Bool, depth: Int) -> AnyView {
-        // Type-erased because meanings nest: the function would otherwise
-        // return a type that contains itself.
-        AnyView(VStack(alignment: .leading, spacing: 14) {
-            ForEach(Array(list.filter { all || !$0.more }.enumerated()), id: \.offset) { n, sense in
-                HStack(alignment: .firstTextBaseline, spacing: 0) {
-                    Text(Self.mark(n, depth: depth))
-                        .font(.subheadline.monospacedDigit())
-                        .foregroundStyle(Color.quiet)
-                        .frame(minWidth: depth == 0 ? 30 : 24, alignment: .leading)
-                    VStack(alignment: .leading, spacing: 6) {
-                        meaning(sense)
-                        if !sense.sub.isEmpty { senses(sense.sub, all: all, depth: depth + 1).padding(.top, 6) }
+                VStack(alignment: .leading, spacing: 6) {
+                    prose(sense.gloss, senseID: row.id, exampleIndex: -1, label: sense.label)
+                    ForEach(Array(sense.examples.enumerated()), id: \.offset) { offset, example in
+                        prose(example, senseID: row.id, exampleIndex: offset, example: true)
                     }
                 }
+                .contextMenu {
+                    Button("Copy meaning", systemImage: "doc.on.doc") { UIPasteboard.general.string = sense.gloss }
+                }
+                if !sense.similar.isEmpty { RelatedWords(title: "Similar", words: sense.similar) { tapped($0, false) } }
+                if !sense.opposite.isEmpty { RelatedWords(title: "Opposite", words: sense.opposite) { tapped($0, false) } }
             }
-        })
+        }
     }
 
-    @ViewBuilder
-    private func meaning(_ sense: Sense) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            prose(sense.gloss, label: sense.label)
-            ForEach(sense.examples, id: \.self) { example in
-                prose(example, example: true)
-            }
-        }
-        .contextMenu {
-            Button("Copy meaning", systemImage: "doc.on.doc") { UIPasteboard.general.string = sense.gloss }
-        }
-        if !sense.similar.isEmpty { RelatedWords(title: "Similar", words: sense.similar) { tapped($0, false) } }
-        if !sense.opposite.isEmpty { RelatedWords(title: "Opposite", words: sense.opposite) { tapped($0, false) } }
-    }
+    private static let letters = Array("abcdefghijklmnopqrstuvwxyz")
 
     private static func mark(_ n: Int, depth: Int) -> String {
-        let letters = Array("abcdefghijklmnopqrstuvwxyz")
-        return depth % 2 == 0 ? "\(n + 1)" : String(letters[n % letters.count])
+        depth % 2 == 0 ? "\(n + 1)" : String(letters[n % letters.count])
+    }
+
+    private static func blocks(for entry: Entry, expanded: Set<String>) -> [Block] {
+        var blocks: [Block] = []
+        let homographCount = entry.words.count
+        for (hIndex, homograph) in entry.words.enumerated() {
+            let number = homographCount > 1 ? hIndex + 1 : nil
+            if let number, number > 1 {
+                blocks.append(Block(id: "h.\(hIndex)", kind: .homographHeader(number)))
+            }
+            for (pIndex, part) in homograph.parts.enumerated() {
+                let key = "\(number ?? 0).\(pIndex)"
+                let all = expanded.contains(key)
+                let topPadding: CGFloat = (number ?? 1) > 1 && pIndex == 0 ? 12 : 28
+                blocks.append(Block(id: "p.\(hIndex).\(pIndex)", kind: .partHeader(part, topPadding)))
+                var previousDepth: Int?
+                appendSenses(
+                    part.senses,
+                    all: all,
+                    depth: 0,
+                    parentID: "\(hIndex).\(pIndex)",
+                    previousDepth: &previousDepth,
+                    into: &blocks
+                )
+                let folded = part.senses.reduce(0) { $0 + $1.folded }
+                if folded > 0 {
+                    blocks.append(Block(id: "m.\(hIndex).\(pIndex)", kind: .moreMeanings(key: key, folded: folded, expanded: all)))
+                }
+                for (gIndex, group) in part.groups.enumerated() {
+                    blocks.append(Block(id: "g.\(hIndex).\(pIndex).\(gIndex)", kind: .relatedGroup(group)))
+                }
+            }
+            if !homograph.origin.isEmpty {
+                blocks.append(Block(id: "o.\(hIndex)", kind: .origin(homograph.origin)))
+            }
+        }
+        if !entry.thesaurus.isEmpty {
+            let all = expanded.contains("thesaurus")
+            blocks.append(Block(id: "th", kind: .thesaurusHeader))
+            let shown = all ? entry.thesaurus.count : min(4, entry.thesaurus.count)
+            for index in 0..<shown {
+                blocks.append(Block(id: "t.\(index)", kind: .relatedGroup(entry.thesaurus[index])))
+            }
+            if entry.thesaurus.count > 4, !all {
+                blocks.append(Block(id: "tm", kind: .moreThesaurus(remaining: entry.thesaurus.count - 4)))
+            }
+        }
+        return blocks
+    }
+
+    private static func appendSenses(
+        _ list: [Sense],
+        all: Bool,
+        depth: Int,
+        parentID: String,
+        previousDepth: inout Int?,
+        into blocks: inout [Block]
+    ) {
+        var visibleIndex = 0
+        for (sourceIndex, sense) in list.enumerated() {
+            if !all && sense.more { continue }
+            let id = "\(parentID).\(sourceIndex)"
+            let topPadding: CGFloat = if let previousDepth, depth > previousDepth { 12 } else { 14 }
+            let row = SenseRow(id: id, mark: mark(visibleIndex, depth: depth), depth: depth, topPadding: topPadding, sense: sense)
+            blocks.append(Block(id: "s.\(id)", kind: .sense(row)))
+            previousDepth = depth
+            visibleIndex += 1
+            if !sense.sub.isEmpty {
+                appendSenses(sense.sub, all: all, depth: depth + 1, parentID: id, previousDepth: &previousDepth, into: &blocks)
+            }
+        }
     }
 
     // MARK: Related words
-
-    @ViewBuilder
-    private var thesaurus: some View {
-        if !entry.thesaurus.isEmpty {
-            let all = expanded.contains("thesaurus")
-            VStack(alignment: .leading, spacing: 18) {
-                Text("Thesaurus").font(.title3.bold()).accessibilityAddTraits(.isHeader)
-                ForEach(Array(entry.thesaurus.prefix(all ? .max : 4).enumerated()), id: \.offset) { _, group in
-                    related(group)
-                }
-                if entry.thesaurus.count > 4, !all {
-                    Button { expanded.insert("thesaurus") } label: {
-                        Text("\(entry.thesaurus.count - 4) more").font(.subheadline.weight(.semibold)).frame(minHeight: 44).contentShape(.rect)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.top, 44)
-        }
-    }
 
     private func related(_ group: Related) -> some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -255,16 +325,39 @@ struct EntryView: View {
 
     // MARK: Tapping a word
 
-    private func prose(_ text: String, label: String = "", example: Bool = false) -> some View {
-        DefinitionText(label: label, text: text, example: example, preview: $preview, resolve: resolve) {
-            open($0, false)
+    private func prose(_ text: String, senseID: String, exampleIndex: Int, label: String = "", example: Bool = false) -> some View {
+        let id = ProseID(sense: senseID, example: exampleIndex)
+        return DefinitionText(
+            id: id,
+            pageWord: page.word,
+            label: label,
+            text: text,
+            example: example,
+            activePreview: preview?.source == id ? preview : nil,
+            onTap: tapWord,
+            onToggleCollapse: { preview?.collapsed.toggle() },
+            onDismiss: { preview = nil },
+            onOpen: { open($0, false) }
+        )
+        .equatable()
+    }
+
+    private func tapWord(_ source: ProseID, _ text: String, _ sentenceStart: Bool, _ index: Int) {
+        if preview?.source == source, preview?.index == index {
+            preview = nil
+            return
         }
+        // Only fetch the small index record. The full page, including its
+        // thesaurus, is decoded only when the reader opens the headword.
+        guard let word = resolve(text, sentenceStart), let hit = Lexicon.shared.rows([word]).first else { return }
+        preview = InlineDefinition(source: source, index: index, hit: hit)
+        AccessibilityNotification.Announcement("\(hit.word). \(hit.gloss)").post()
     }
 
     private func resolve(_ text: String, _ sentenceStart: Bool) -> String? {
-        missing = nil
+        if notice.word != nil { notice.word = nil }
         guard let word = Lexicon.shared.resolve(text, maybeStart: sentenceStart) else {
-            missing = text
+            notice.word = text
             AccessibilityNotification.Announcement("No entry for \(text)").post()
             return nil
         }
@@ -274,10 +367,51 @@ struct EntryView: View {
     private func tapped(_ text: String, _ sentenceStart: Bool) {
         if let word = resolve(text, sentenceStart) { open(word, false) }
     }
+}
 
-    @ViewBuilder
-    private var missingNotice: some View {
-        if let missing {
+private struct Block: Identifiable {
+    enum Kind {
+        case homographHeader(Int)
+        case partHeader(Part, CGFloat)
+        case sense(SenseRow)
+        case moreMeanings(key: String, folded: Int, expanded: Bool)
+        case relatedGroup(Related)
+        case origin(String)
+        case thesaurusHeader
+        case moreThesaurus(remaining: Int)
+    }
+
+    let id: String
+    let kind: Kind
+}
+
+private struct SenseRow {
+    let id: String
+    let mark: String
+    let depth: Int
+    let topPadding: CGFloat
+    let sense: Sense
+}
+
+@MainActor @Observable
+private final class Notice {
+    var word: String?
+}
+
+private struct SavedHeadword: View {
+    @Environment(Library.self) private var library
+    let word: String
+
+    var body: some View {
+        Headword(word: word, size: 40, style: .largeTitle, saved: library.isSaved(word))
+    }
+}
+
+private struct MissingNotice: View {
+    let notice: Notice
+
+    var body: some View {
+        if let missing = notice.word {
             Text("No entry for “\(missing)”")
                 .font(.subheadline.weight(.medium))
                 .padding(.horizontal, 18)
@@ -287,7 +421,7 @@ struct EntryView: View {
                 .transition(.opacity)
                 .task(id: missing) {
                     try? await Task.sleep(for: .seconds(2.5))
-                    if !Task.isCancelled { self.missing = nil }
+                    if !Task.isCancelled { notice.word = nil }
                 }
         }
     }

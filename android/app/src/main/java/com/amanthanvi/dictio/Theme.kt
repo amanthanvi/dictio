@@ -90,6 +90,7 @@ fun Headword(word: String, size: TextUnit, saved: Boolean, modifier: Modifier = 
         modifier
             .drawWithContent {
                 drawContent()
+                if (progress <= 0f) return@drawWithContent
                 val text = layout ?: return@drawWithContent
                 val bleed = size.toPx() / 9
                 val lines = (0 until text.lineCount).map {

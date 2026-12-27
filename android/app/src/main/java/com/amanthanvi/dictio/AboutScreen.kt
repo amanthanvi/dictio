@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -20,7 +19,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -35,6 +33,7 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
@@ -45,7 +44,7 @@ fun AboutScreen(back: () -> Unit) {
     val library = context.library
     val edition = context.lexicon.edition
     val browser = LocalUriHandler.current
-    var asksToClear by rememberSaveable { mutableStateOf(false) }
+    var privacy by rememberSaveable { mutableStateOf(false) }
     var notices by rememberSaveable { mutableStateOf(false) }
 
     Scaffold(
@@ -55,24 +54,34 @@ fun AboutScreen(back: () -> Unit) {
     ) { inner ->
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(inner), horizontalAlignment = Alignment.CenterHorizontally) {
             Column(Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 32.dp)) {
-                Row(
-                    Modifier.fillMaxWidth().toggleable(library.recordsRecent, role = Role.Switch, onValueChange = library::keepRecent)
-                        .defaultMinSize(minHeight = 56.dp),
-                    Arrangement.SpaceBetween, Alignment.CenterVertically,
-                ) {
-                    Text("Keep recent words", Modifier.weight(1f))
-                    Switch(library.recordsRecent, null)
-                }
-                if (library.recent.isNotEmpty()) LinkRow("Clear recent words") { asksToClear = true }
-                Prose("Recent and saved words are stored only on this device. Saved words are part of your device backup. Recent words are not.")
-
-                Section("Privacy")
-                Prose("Dictio cannot use the network. You can check: Android lists everything an app may do under Settings, Apps, Dictio, Permissions, All permissions, and network access is not there. There is no account, no analytics and no ads. Links open in your browser, and only when you tap them.")
-
                 Section("Dictionary")
-                Fact("Edition", edition.edition)
                 Fact("Words and phrases", "%,d".format(edition.headwords))
                 Fact("Other forms", "%,d".format(edition.forms))
+                Fact("Edition", edition.edition)
+
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 16.dp)
+                        .clickable(role = Role.Button) { privacy = !privacy }
+                        .semantics { stateDescription = if (privacy) "Expanded" else "Collapsed" }
+                        .defaultMinSize(minHeight = 52.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Privacy & history", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                    Icon(if (privacy) Icons.Collapse else Icons.Expand, null)
+                }
+                if (privacy) {
+                    Row(
+                        Modifier.fillMaxWidth().toggleable(library.recordsRecent, role = Role.Switch, onValueChange = library::keepRecent)
+                            .defaultMinSize(minHeight = 56.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Keep recent words", Modifier.weight(1f))
+                        Switch(library.recordsRecent, null)
+                    }
+                    Prose("Recent keeps the last 200 words you open on this device. Tap Clear in Recent to erase them. Only saved words go into device backups.")
+                    Prose("Dictio has no network permission, account, ads or analytics. Links open in your browser when you tap them.")
+                    LinkRow("Privacy policy") { browser.openUri("https://github.com/amanthanvi/dictio/blob/main/docs/privacy.md") }
+                }
 
                 Section("Sources")
                 LinkRow("Wiktionary, CC BY-SA 4.0") { browser.openUri("https://en.wiktionary.org") }
@@ -86,15 +95,6 @@ fun AboutScreen(back: () -> Unit) {
         }
     }
 
-    if (asksToClear) {
-        AlertDialog(
-            { asksToClear = false },
-            confirmButton = { TextButton({ library.clearRecent(); asksToClear = false }) { Text("Clear") } },
-            dismissButton = { TextButton({ asksToClear = false }) { Text("Cancel") } },
-            title = { Text("Clear all recent words?") },
-            text = { Text("Saved words are not affected.") },
-        )
-    }
 }
 
 @Composable
@@ -104,7 +104,7 @@ private fun Section(title: String) = Text(
 )
 
 @Composable
-private fun Prose(text: String) = Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+private fun Prose(text: String) = Text(text, Modifier.padding(bottom = 12.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
 @Composable
 private fun Fact(name: String, value: String) = Row(

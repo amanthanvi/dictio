@@ -10,6 +10,8 @@ The page is black ink on plain system background, and one colour: marker yellow.
 
 **Platform controls stay standard.** Navigation, search fields, toolbars, menus and sheets are the system's own. The identity is in the words.
 
+Keep list actions beside the list. Recent has Clear and Saved has Export. Hide an action when its list is empty. On first launch, the two wildcard examples run real searches and leave the cursor ready to edit. Keep storage and backup details under Privacy & history in About Dictio.
+
 | Token | Light | Dark |
 | --- | --- | --- |
 | Marker | `#FFD60A` | `#FFD60A` |

@@ -58,6 +58,20 @@ class SearchControllerTest {
     private fun session(slots: Int = 2, test: Session.() -> Unit) =
         runTest(UnconfinedTestDispatcher()) { Session(this, slots).test() }
 
+    @Test fun returningToTheSameTermKeepsTheAnswerAndCanSubmitImmediately() = runTest {
+        val answer = SearchResult("ser", Suggestions(listOf(Hit("serene"))))
+        val opened = mutableListOf<String>()
+        val controller = SearchController(
+            this, suggest = { error("No lookup is needed on Back") }, onOpen = { opened.add(it) },
+            initialResult = answer,
+        )
+        controller.onQueryChanged("ser ")
+        controller.submit()
+        assertEquals(listOf("serene"), opened)
+        controller.onQueryChanged("")
+        assertNull(controller.result)
+    }
+
     @Test fun typingStartsImmediately() = session {
         type("s")
         assertEquals(listOf("s"), started)

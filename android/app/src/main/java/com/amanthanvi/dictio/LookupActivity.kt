@@ -20,6 +20,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -28,8 +29,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
+private val SheetPadding = PaddingValues(bottom = 40.dp)
+private val Whitespace = Regex("\\s+")
+
 /** Defines text selected in, or shared from, another app, in a sheet on top of it. */
 class LookupActivity : ComponentActivity() {
+    override fun onStop() {
+        super.onStop()
+        Library.flushPendingWrites()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
@@ -50,17 +59,30 @@ private fun LookupSheet(text: String, lexicon: Lexicon, library: Library, done: 
     }
     val route = trail.lastOrNull()
     val entries = rememberSaveableStateHolder()
-    val back = {
-        entries.removeState(trail.lastIndex)
-        trail.removeAt(trail.lastIndex)
-        Unit
+    val pages = remember(lexicon) { mutableMapOf<Route, Page?>() }
+    val back = remember(trail, entries, pages) {
+        {
+            if (trail.isNotEmpty()) {
+                entries.removeState(trail.lastIndex)
+                trail.removeAt(trail.lastIndex)
+                pages.keys.retainAll(trail.toSet())
+            }
+        }
     }
-    val page = remember(route) { route?.let { lexicon.page(it.word, it.stay) } }
+    val show = remember(trail) {
+        { word: String, stay: Boolean ->
+            val next = Route(word, stay)
+            if (trail.lastOrNull() != next) trail += next
+        }
+    }
+    val page = remember(route, pages) {
+        route?.let { r -> pages.getOrPut(r) { lexicon.page(r.word, r.stay) } }
+    }
     ModalBottomSheet(done) {
         BackHandler(trail.size > 1, onBack = back)
         if (page == null) {
             Column(Modifier.padding(start = 24.dp, end = 24.dp, bottom = 40.dp), Arrangement.spacedBy(8.dp)) {
-                val words = text.split(Regex("\\s+")).filter { it.isNotEmpty() }
+                val words = remember(text) { text.split(Whitespace).filter { it.isNotEmpty() } }
                 val short = words.size in 1..4 && text.length < 60
                 Text(
                     if (short) "No entry for “${words.joinToString(" ")}”" else "Nothing to look up",
@@ -71,21 +93,22 @@ private fun LookupSheet(text: String, lexicon: Lexicon, library: Library, done: 
             return@ModalBottomSheet
         }
         LaunchedEffect(page) { library.record(page.word) }
-        val saved = page.word in library.saved
+        val isSaved = remember(page.word, library) { derivedStateOf { library.isSaved(page.word) } }
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), Arrangement.SpaceBetween) {
             if (trail.size > 1) {
                 IconButton(back) { Icon(Icons.Back, "Back") }
             } else {
                 IconButton(done) { Icon(Icons.Close, "Close") }
             }
-            SaveButton(saved) { library.setSaved(page.word, !saved) }
+            SaveButton(isSaved = { isSaved.value }) { library.setSaved(page.word, !isSaved.value) }
         }
-        val show = { word: String, stay: Boolean -> trail += Route(word, stay) }
-        val reader = Reader(show) { word, start ->
-            lexicon.resolve(word, start)?.takeIf { it != page.word }
+        val reader = remember(page.word, lexicon, show) {
+            Reader(show) { word, start ->
+                lexicon.resolve(word, start)?.takeIf { it != page.word }
+            }
         }
         entries.SaveableStateProvider(trail.lastIndex) {
-            EntryPage(page, saved, reader, PaddingValues(bottom = 40.dp))
+            EntryPage(page, isSaved = { isSaved.value }, reader = reader, padding = SheetPadding)
         }
     }
 }

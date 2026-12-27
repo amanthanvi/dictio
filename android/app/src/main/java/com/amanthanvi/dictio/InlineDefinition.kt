@@ -18,10 +18,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -48,23 +47,34 @@ internal fun DefinitionText(
     source: String, preview: MutableState<InlineDefinition?>, reader: Reader, text: String,
     label: String = "", color: Color = Color.Unspecified, style: TextStyle = MaterialTheme.typography.bodyLarge,
 ) {
-    val selected = preview.value?.takeIf { it.source == source }
+    // Only the tapped passage (and the previously selected one) recomposes on preview changes.
+    val selected by remember(source, preview) {
+        derivedStateOf { preview.value?.takeIf { it.source == source } }
+    }
     // Re-entering the viewport or going Back must not pull the reader to a
     // previously opened preview. Scroll only in response to a new tap.
-    var reveal by remember { mutableStateOf(false) }
-    WordText(
-        text, label = label, color = color, style = style, selected = selected?.offset,
-        open = { token, start, offset ->
-            if (selected?.offset == offset) preview.value = null
-            else reader.resolve(token, start)?.let {
-                preview.value = InlineDefinition(source, offset, it)
-                reveal = true
+    val reveal = remember { booleanArrayOf(false) }
+    val onTap: (String, Boolean, Int) -> Unit = remember(source, preview, reader) {
+        { token, start, offset ->
+            val current = preview.value
+            if (current != null && current.source == source && current.offset == offset) {
+                preview.value = null
+            } else {
+                reader.resolve(token, start)?.let {
+                    preview.value = InlineDefinition(source, offset, it)
+                    reveal[0] = true
+                }
             }
-        },
+        }
+    }
+    WordText(
+        text, label = label, color = color, style = style, selected = selected?.offset, open = onTap,
     )
-    if (selected == null) return
+    val current = selected ?: return
     val context = LocalContext.current
-    val hit = remember(selected.word) { context.lexicon.rows(listOf(selected.word)).firstOrNull() } ?: return
+    val hit = remember(current.word) { context.lexicon.rows(listOf(current.word)).firstOrNull() } ?: return
+    val library = context.library
+    val hitSaved by remember(hit.word, library) { derivedStateOf { library.isSaved(hit.word) } }
     val bring = remember { BringIntoViewRequester() }
     Column(
         Modifier.fillMaxWidth().bringIntoViewRequester(bring)
@@ -79,32 +89,32 @@ internal fun DefinitionText(
                     .padding(start = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Headword(hit.word, 21.sp, hit.word in context.library.saved, Modifier.weight(1f, fill = false).clearAndSetSemantics {})
+                Headword(hit.word, 21.sp, hitSaved, Modifier.weight(1f, fill = false).clearAndSetSemantics {})
                 Icon(Icons.Forward, null, Modifier.size(20.dp))
             }
             IconButton(
                 {
-                    reveal = selected.collapsed
-                    preview.value = selected.copy(collapsed = !selected.collapsed)
+                    reveal[0] = current.collapsed
+                    preview.value = current.copy(collapsed = !current.collapsed)
                 },
                 Modifier.semantics {
                     customActions = listOf(CustomAccessibilityAction("Dismiss definition") { preview.value = null; true })
                 },
             ) {
-                if (selected.collapsed) Icon(Icons.Expand, "Expand definition")
+                if (current.collapsed) Icon(Icons.Expand, "Expand definition")
                 else Icon(Icons.Collapse, "Collapse definition")
             }
         }
-        if (!selected.collapsed) {
+        if (!current.collapsed) {
             Text(
                 hit.gloss, Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
                 style = MaterialTheme.typography.bodyMedium,
             )
         }
     }
-    LaunchedEffect(selected) {
-        if (reveal && !selected.collapsed) {
-            reveal = false
+    LaunchedEffect(current) {
+        if (reveal[0] && !current.collapsed) {
+            reveal[0] = false
             bring.bringIntoView()
         }
     }

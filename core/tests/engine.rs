@@ -409,3 +409,19 @@ fn damaged_files_are_refused() {
         assert!(Pack::open(&f, 0, bytes.len()).is_err());
     }
 }
+
+#[test]
+fn record_cache_eviction_keeps_records_exact() {
+    let p = crowded();
+    let saved: Vec<(u32, String, String, String)> = (0..p.len())
+        .map(|id| {
+            let r = p.record(id).unwrap();
+            (id, r.display().into(), r.preview().into(), r.json().into())
+        })
+        .collect();
+    assert!(saved.len() > 2_048, "enough records to turn the cache over");
+    for (id, display, preview, json) in &saved {
+        let r = p.record(*id).unwrap();
+        assert_eq!((r.display(), r.preview(), r.json()), (display.as_str(), preview.as_str(), json.as_str()));
+    }
+}

@@ -19,15 +19,16 @@ internal class SearchController(
     private val onOpen: (String) -> Unit,
     private val onResult: (SearchResult?) -> Unit = {},
     private val maxInFlight: Int = 2,
+    initialResult: SearchResult? = null,
 ) {
     private class Request(val term: String) {
         var job: Job? = null
     }
 
-    var result: SearchResult? = null
+    var result: SearchResult? = initialResult
         private set
 
-    private var query = ""
+    private var query = initialResult?.term.orEmpty()
     private var pendingSubmit = false
     private var opened: String? = null
     private var request: Request? = null

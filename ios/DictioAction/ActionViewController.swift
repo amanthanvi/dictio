@@ -46,7 +46,12 @@ private struct SharedLookup: View {
                 }
             }
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark", action: done) }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close", systemImage: "xmark") {
+                        library.finishVisits()
+                        done()
+                    }
+                }
             }
             .navigationDestination(for: Stop.self, destination: entry)
         }

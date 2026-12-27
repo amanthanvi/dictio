@@ -9,44 +9,39 @@ struct WordText: View {
     var open: (_ word: String, _ sentenceStart: Bool, _ index: Int) -> Void
 
     var body: some View {
-        let words = Self.words(in: text)
-        (label.isEmpty ? Text(linked(words)) : Text("\(Text(label).italic().foregroundStyle(Color.quiet))  \(Text(linked(words)))"))
-            // Links take the tint, which is what keeps them from looking like links.
-            .tint(faint ? Color.quiet : .primary)
-            .foregroundStyle(faint ? Color.quiet : .primary)
-            .environment(\.openURL, OpenURLAction { url in
-                guard let n = Int(url.lastPathComponent), words.indices.contains(n) else { return .discarded }
-                open(String(text[words[n]]), Self.startsSentence(words[n], in: text), n)
-                return .handled
-            })
-            // One link per word would bury the sentence, so VoiceOver reads it
-            // whole and offers the words as actions.
-            .accessibilityRepresentation {
-                Text(label.isEmpty ? text : "\(label). \(text)").accessibilityActions {
-                    ForEach(Self.notable(words, in: text), id: \.self) { n in
-                        let word = String(text[words[n]])
-                        Button("Look up \(word)") { open(word, Self.startsSentence(words[n], in: text), n) }
-                    }
-                }
-            }
-    }
-
-    private func linked(_ words: [Range<String.Index>]) -> AttributedString {
-        var out = AttributedString()
-        var end = text.startIndex
-        for (n, word) in words.enumerated() {
-            out += AttributedString(text[end..<word.lowerBound])
-            var link = AttributedString(text[word])
-            link.link = URL(string: "dictio:/\(n)")
-            if n == selected { link.underlineStyle = .single }
-            out += link
-            end = word.upperBound
-        }
-        return out + AttributedString(text[end...])
+        LinkedWordText(label: label, text: text, faint: faint, selected: selected, open: open)
+            .equatable()
     }
 
     nonisolated static func words(in text: String) -> [Range<String.Index>] {
-        text.ranges(of: /[\p{L}\p{N}]+(?:['’\-][\p{L}\p{N}]+)*/)
+        // Most English prose is plain ASCII. Use the full grapheme-aware
+        // expression for anything else, including curly quotes and accents.
+        let bytes = text.utf8
+        guard bytes.allSatisfy({ $0 < 128 }) else {
+            return text.ranges(of: /[\p{L}\p{N}]+(?:['’\-][\p{L}\p{N}]+)*/)
+        }
+        func letterOrDigit(_ b: UInt8) -> Bool {
+            switch b {
+            case 48...57, 65...90, 97...122: true
+            default: false
+            }
+        }
+        var result: [Range<String.Index>] = []
+        var start: String.Index?
+        for i in bytes.indices {
+            let byte = bytes[i]
+            if letterOrDigit(byte) {
+                if start == nil { start = i }
+            } else if let first = start {
+                let next = bytes.index(after: i)
+                if (byte == UInt8(ascii: "'") || byte == UInt8(ascii: "-")),
+                   next < bytes.endIndex, letterOrDigit(bytes[next]) { continue }
+                result.append(first..<i)
+                start = nil
+            }
+        }
+        if let start { result.append(start..<text.endIndex) }
+        return result
     }
 
     nonisolated static func startsSentence(_ word: Range<String.Index>, in text: String) -> Bool {
@@ -54,12 +49,81 @@ struct WordText: View {
         return ".!?".contains(before)
     }
 
-    nonisolated private static func notable(_ words: [Range<String.Index>], in text: String) -> [Int] {
+    nonisolated static func notable(_ words: [Range<String.Index>], in text: String) -> [Int] {
         var seen = Set<String>()
-        return Array(words.indices.filter {
-            let word = text[words[$0]]
-            return word.count > 4 && seen.insert(word.lowercased()).inserted
-        }.prefix(12))
+        seen.reserveCapacity(12)
+        var result: [Int] = []
+        result.reserveCapacity(12)
+        for n in words.indices {
+            let word = text[words[n]]
+            if word.count > 4, seen.insert(word.lowercased()).inserted {
+                result.append(n)
+                if result.count == 12 { break }
+            }
+        }
+        return result
+    }
+}
+
+private struct LinkedWordText: View, Equatable {
+    let label: String
+    let text: String
+    let faint: Bool
+    let selected: Int?
+    let open: (_ word: String, _ sentenceStart: Bool, _ index: Int) -> Void
+
+    private static let linkURLs: [URL] = (0..<64).compactMap { URL(string: "dictio:/\($0)") }
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.label == rhs.label && lhs.text == rhs.text && lhs.faint == rhs.faint && lhs.selected == rhs.selected
+    }
+
+    var body: some View {
+        let words = WordText.words(in: text)
+        (label.isEmpty ? Text(linked(words)) : Text("\(Text(label).italic().foregroundStyle(Color.quiet))  \(Text(linked(words)))"))
+            // Links take the tint, which is what keeps them from looking like links.
+            .tint(faint ? Color.quiet : .primary)
+            .foregroundStyle(faint ? Color.quiet : .primary)
+            .environment(\.openURL, OpenURLAction { url in
+                guard let n = Int(url.lastPathComponent), words.indices.contains(n) else { return .discarded }
+                open(String(text[words[n]]), WordText.startsSentence(words[n], in: text), n)
+                return .handled
+            })
+            // One link per word would bury the sentence, so VoiceOver reads it
+            // whole and offers the words as actions.
+            .accessibilityRepresentation {
+                Text(label.isEmpty ? text : "\(label). \(text)").accessibilityActions {
+                    ForEach(WordText.notable(words, in: text), id: \.self) { n in
+                        let word = String(text[words[n]])
+                        Button("Look up \(word)") { open(word, WordText.startsSentence(words[n], in: text), n) }
+                    }
+                }
+            }
+    }
+
+    private func linked(_ words: [Range<String.Index>]) -> AttributedString {
+        var out = AttributedString(text)
+        let utf8 = text.utf8
+        var attrPos = out.utf8.startIndex
+        var strPos = utf8.startIndex
+        var attrs = AttributeContainer()
+        for (n, word) in words.enumerated() {
+            if word.lowerBound > strPos {
+                attrPos = out.utf8.index(attrPos, offsetBy: utf8.distance(from: strPos, to: word.lowerBound))
+            }
+            let attrEnd = out.utf8.index(attrPos, offsetBy: utf8.distance(from: word.lowerBound, to: word.upperBound))
+            attrs.link = n < Self.linkURLs.count ? Self.linkURLs[n] : URL(string: "dictio:/\(n)")
+            if n == selected {
+                attrs.underlineStyle = .single
+                out[attrPos..<attrEnd].setAttributes(attrs)
+                attrs.underlineStyle = nil
+            } else {
+                out[attrPos..<attrEnd].setAttributes(attrs)
+            }
+            attrPos = attrEnd
+            strPos = word.upperBound
+        }
+        return out
     }
 }
 
@@ -106,32 +170,59 @@ private struct WordButton: ButtonStyle {
 struct Flow: Layout {
     var spacing: CGFloat
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let width = proposal.width ?? .infinity
-        let frames = frames(in: width, subviews)
-        return CGSize(width: frames.map(\.maxX).max() ?? 0, height: frames.map(\.maxY).max() ?? 0)
+    struct Cache {
+        var width: CGFloat?
+        var frames: [CGRect] = []
+        var size: CGSize = .zero
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        for (view, frame) in zip(subviews, frames(in: bounds.width, subviews)) {
+    func makeCache(subviews: Subviews) -> Cache { Cache() }
+
+    func updateCache(_ cache: inout Cache, subviews: Subviews) {
+        cache = Cache()
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+        layout(in: proposal.width ?? .infinity, subviews: subviews, cache: &cache).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+        let frames = layout(in: bounds.width, subviews: subviews, cache: &cache).frames
+        for (view, frame) in zip(subviews, frames) {
             view.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY), proposal: ProposedViewSize(frame.size))
         }
     }
 
-    private func frames(in width: CGFloat, _ subviews: Subviews) -> [CGRect] {
+    private func layout(in width: CGFloat, subviews: Subviews, cache: inout Cache) -> (frames: [CGRect], size: CGSize) {
+        if let cachedWidth = cache.width,
+           cache.frames.count == subviews.count,
+           width >= cache.size.width,
+           width <= cachedWidth
+        {
+            return (cache.frames, cache.size)
+        }
         var at = CGPoint.zero
         var line: CGFloat = 0
-        return subviews.map { view in
-            let size = view.sizeThatFits(ProposedViewSize(width: width, height: nil))
+        var maxX: CGFloat = 0
+        var maxY: CGFloat = 0
+        var frames: [CGRect] = []
+        frames.reserveCapacity(subviews.count)
+        let proposal = ProposedViewSize(width: width, height: nil)
+        for view in subviews {
+            let size = view.sizeThatFits(proposal)
             if at.x > 0, at.x + size.width > width {
                 at = CGPoint(x: 0, y: at.y + line)
                 line = 0
             }
-            defer {
-                at.x += size.width + spacing
-                line = max(line, size.height)
-            }
-            return CGRect(origin: at, size: size)
+            let frame = CGRect(origin: at, size: size)
+            frames.append(frame)
+            maxX = max(maxX, frame.maxX)
+            maxY = max(maxY, frame.maxY)
+            at.x += size.width + spacing
+            line = max(line, size.height)
         }
+        let total = CGSize(width: maxX, height: maxY)
+        cache = Cache(width: width, frames: frames, size: total)
+        return (frames, total)
     }
 }

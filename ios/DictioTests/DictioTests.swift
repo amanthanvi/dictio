@@ -134,6 +134,39 @@ struct LibraryTests {
         #expect(app.saved == ["ephemeral", "serendipity"])
     }
 
+    @Test func clearAndPauseStayAheadOfPendingHistoryWrites() {
+        let library = Library(folder: folder)
+        library.setSaved("anchor", true)
+        for n in 0..<30 { library.record("before \(n)") }
+        library.clearRecent()
+        library.record("after")
+        library.setRecordsRecent(false)
+        library.record("private")
+        let reopened = Library(folder: folder)
+        #expect(reopened.recent == ["after"])
+        #expect(!reopened.recordsRecent)
+        #expect(reopened.isSaved("anchor"))
+        reopened.setRecordsRecent(true)
+        reopened.record("again")
+        reopened.removeRecent("after")
+        library.reload()
+        #expect(library.recent == ["again"])
+    }
+
+    @Test func visitsFromTheExtensionAndAppAreMergedAcrossReloads() {
+        let app = Library(folder: folder), sheet = Library(folder: folder)
+        app.record("first")
+        sheet.record("second")
+        app.record("third")
+        app.reload()
+        #expect(app.recent == ["third", "second", "first"])
+        sheet.setRecordsRecent(false)
+        app.record("must not persist")
+        app.reload()
+        #expect(app.recent == ["third", "second", "first"])
+        #expect(!app.recordsRecent)
+    }
+
     @Test func recentWordsStayOutOfBackups() throws {
         let library = Library(folder: folder)
         library.record("private")
@@ -147,6 +180,18 @@ struct LibraryTests {
 }
 
 struct TextTests {
+    @Test func unicodeWordsAndLongDefinitions() {
+        let joined = "foo\u{200D}bar"
+        #expect(WordText.words(in: joined) == [joined.startIndex..<joined.endIndex])
+        let text = "cafe\u{301} “isn’t” 2026年 co‑op 😀 naïve 𐐀-word a--b"
+        let words = WordText.words(in: text)
+        #expect(words.map { String(text[$0]) } == ["café", "isn’t", "2026年", "co", "op", "naïve", "𐐀-word", "a", "b"])
+        let long = "Serene serene " + (0..<80).map { "example\($0)" }.joined(separator: " ")
+        let ranges = WordText.words(in: long)
+        #expect(ranges.count == 82)
+        #expect(WordText.notable(ranges, in: long) == [0] + Array(2...12))
+    }
+
     @Test func wordsAndSentenceStarts() {
         let text = "To can't. Well-known (Café) “Set” 3."
         let words = WordText.words(in: text)

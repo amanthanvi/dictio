@@ -31,6 +31,10 @@ private struct MarkerStroke: TextRenderer, Animatable {
     var displayPadding: EdgeInsets { EdgeInsets(top: 0, leading: bleed, bottom: 0, trailing: bleed) }
 
     func draw(layout: Text.Layout, in context: inout GraphicsContext) {
+        guard progress > 0 else {
+            for line in layout { context.draw(line) }
+            return
+        }
         let lines = layout.map { ($0, $0.typographicBounds.rect.insetBy(dx: -bleed, dy: 0)) }
         var ink = lines.reduce(0) { $0 + $1.1.width } * progress
         for (line, bounds) in lines {

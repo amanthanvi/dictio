@@ -4,7 +4,7 @@ Effective from the first public release
 
 Dictio collects nothing. It has no account, no analytics, no advertising and no crash reporting, and it contains no code that uses the network. The whole dictionary is inside the app.
 
-**What stays on your device.** The words you save and, unless you turn it off, the last 200 words you opened. What you type is not recorded. You can clear recent words and turn them off under About Dictio.
+**What stays on your device.** Dictio keeps your saved words and, unless you turn off history, the last 200 words you opened. It never records what you type or preview. Tap Clear in Recent to erase your history. To pause history, open About Dictio, then Privacy & history, and turn off Keep recent words.
 
 **Backups.** Saved words are included in your device's own backup, such as iCloud or Google backup, if you use one. Recent words are not. Dictio has no access to those backups.
 

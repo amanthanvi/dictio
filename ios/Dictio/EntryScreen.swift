@@ -8,30 +8,29 @@ struct EntryScreen: View {
     /// Missing when the search field is already on screen beside the entry.
     var newSearch: (() -> Void)?
 
-    @State private var page: Page?
     @State private var speaker: AVSpeechSynthesizer?
-
-    init(route: Route, open: @escaping (Route) -> Void, newSearch: (() -> Void)?) {
-        self.route = route
-        self.open = open
-        self.newSearch = newSearch
-        // Read here and not in a task, so that the push shows the entry at once.
-        _page = State(initialValue: Lexicon.shared.page(route.word, stay: route.stay))
-    }
+    @State private var showTitle = false
 
     var body: some View {
-        if let page {
+        if let page = route.page {
             let saved = library.isSaved(page.word)
-            EntryView(page: page) { open(Route(word: $0, stay: $1)) }
+            EntryView(page: page, headingVisibility: { showTitle = !$0 }) { open(Route(word: $0, stay: $1)) }
+                // Keep the native Back label stable when another entry covers this one.
+                .navigationTitle("")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
+                    if showTitle {
+                        ToolbarItem(placement: .principal) {
+                            Text(page.word).font(.headline).lineLimit(1).accessibilityAddTraits(.isHeader)
+                        }
+                    }
                     ToolbarItemGroup(placement: .topBarTrailing) {
                         // The system voice knows one way to say each spelling,
                         // which would be wrong half the time for "lead" or "bow".
-                        if page.entry.words.flatMap(\.parts).allSatisfy(\.ipa.isEmpty) {
+                        if page.entry.words.allSatisfy({ $0.parts.allSatisfy(\.ipa.isEmpty) }) {
                             Button("Say it", systemImage: "speaker.wave.2") { say(page.word) }
                         }
-                        ShareLink(item: page.plainText)
+                        ShareLink(item: SharedEntry(page: page), preview: SharePreview(page.word))
                     }
                     ToolbarSpacer(.fixed, placement: .topBarTrailing)
                     ToolbarItem(placement: .topBarTrailing) {
@@ -63,5 +62,14 @@ struct EntryScreen: View {
         speech.voice = AVSpeechSynthesisVoice(language: language.hasPrefix("en") ? language : "en-US")
         speaker.stopSpeaking(at: .immediate)
         speaker.speak(speech)
+    }
+}
+
+/// Build the text only when a share destination actually asks for it.
+private struct SharedEntry: Transferable {
+    let page: Page
+
+    static var transferRepresentation: some TransferRepresentation {
+        ProxyRepresentation(exporting: { $0.page.plainText })
     }
 }

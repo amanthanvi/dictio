@@ -12,8 +12,8 @@ import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -133,6 +133,38 @@ class LibraryTest {
 @RunWith(AndroidJUnit4::class)
 class FlowTest {
     @get:Rule val app = createAndroidComposeRule<MainActivity>()
+
+    @Test fun clearOnlyErasesRecentAndExamplesStartASearch() {
+        app.runOnIdle {
+            context.library.keepRecent(true)
+            context.library.setSaved("serene", true)
+            context.library.record("serene")
+        }
+        app.onNodeWithContentDescription("Clear recent words").performClick()
+        app.onNodeWithText("Cancel").performClick()
+        assertTrue("serene" in context.library.recent)
+        app.onNodeWithContentDescription("Clear recent words").performClick()
+        app.onNodeWithText("Clear history").performClick()
+        app.onNodeWithContentDescription("Clear recent words").assertDoesNotExist()
+        assertTrue(context.library.recent.isEmpty())
+        app.onNodeWithText("Saved").performClick()
+        app.onNodeWithText("serene").assertExists()
+        app.onNodeWithText("Recent").performClick()
+        app.onNodeWithText("*ology").performClick()
+        app.onNode(hasSetTextAction()).assertTextContains("*ology").assertIsFocused()
+        app.waitUntil(5_000) { app.onAllNodesWithText("technology").fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    @Test fun historyControlsStayUnderPrivacy() {
+        app.onNodeWithContentDescription("About Dictio").performClick()
+        app.onNodeWithText("Keep recent words").assertDoesNotExist()
+        app.onNodeWithText("Privacy & history").performClick()
+        app.onNodeWithText("Privacy policy").assertExists()
+        app.onNodeWithText("Keep recent words").performClick()
+        assertFalse(context.library.recordsRecent)
+        app.onNodeWithText("Keep recent words").performClick()
+        assertTrue(context.library.recordsRecent)
+    }
 
     @Test fun saveTheFirstAnswerWithoutLeavingSearch() {
         context.library.setSaved("serenity", false)

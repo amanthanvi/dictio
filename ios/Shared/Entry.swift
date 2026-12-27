@@ -22,7 +22,7 @@ struct Hit: Decodable, Equatable, Identifiable {
     var id: String { word }
 }
 
-struct Page: Decodable {
+struct Page: Decodable, Sendable {
     var word: String
     /// Set when a form such as "went" led here.
     var via: Via?
@@ -78,7 +78,7 @@ struct Part: Decodable {
     var groups: [Related]
 }
 
-struct Sense: Decodable {
+struct Sense: Decodable, Sendable {
     var label: String
     var gloss: String
     var to: String
