@@ -25,7 +25,7 @@ Open **Saved** and use its menu to import a UTF-8 word list or a Dictio CSV, or 
 
 ## Building
 
-You need Rust. The current edition is a local rebuild from the previous release’s pinned sources. Until its pack is published, the first build also needs zstd, gzip, unzip and about 8 GB of memory. See [the dictionary build](data/README.md).
+You need Rust. The script downloads the [published dictionary](https://github.com/amanthanvi/dictio/releases/tag/data-2026-10-30.1) and verifies its SHA-256. To rebuild the dictionary from its sources, see [the build instructions](data/README.md).
 
 ```sh
 scripts/fetch-pack.sh   # the dictionary, 96.4 MB
