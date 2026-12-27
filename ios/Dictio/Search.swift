@@ -28,22 +28,35 @@ final class Search {
             cancelPendingSubmit()
             let next = query.trimmingCharacters(in: .whitespacesAndNewlines)
             guard next != term else { return }
+            job?.cancel()
+            job = nil
             // Compare requests, not strings. Clearing then retyping the same
             // word while the first search runs still creates a new request.
             generation &+= 1
             request = next.isEmpty ? nil : Request(generation: generation, term: next)
-            if next.isEmpty { displayed = nil }
+            if next.isEmpty {
+                recentAnswers.removeAll()
+                displayed = nil
+                if hasDisplayed { hasDisplayed = false }
+            } else if let answer = recentAnswers.last(where: { $0.term == next }) {
+                displayed = answer
+            }
             submission = .idle
         }
     }
     var active = true
     var shelf = Shelf.recent
     var term: String { request?.term ?? "" }
+    /// Stored separately from `displayed` so the search chrome only updates
+    /// when switching between the shelf and results, not on every keystroke.
+    private(set) var hasDisplayed = false
     private(set) var displayed: Answer?
     private(set) var request: Request?
 
     @ObservationIgnored private var submission = Submission.idle
     @ObservationIgnored private var generation: UInt64 = 0
+    @ObservationIgnored private var recentAnswers: [Answer] = []
+    @ObservationIgnored private(set) var job: Task<Void, Never>?
     private let lookup: Lookup
 
     init(lookup: @escaping Lookup = Search.systemLookup) {
@@ -54,11 +67,37 @@ final class Search {
         self.request == request && displayed?.term != request.term
     }
 
+    /// Start work at the field edit, before SwiftUI lays out another frame.
+    func edit(_ value: String, open: @escaping (String) -> Void) {
+        query = value
+        guard job == nil, let request, needsLookup(for: request) else { return }
+        job = Task {
+            if let word = await perform(request) { open(word) }
+            if self.request == request && !Task.isCancelled { job = nil }
+        }
+    }
+
+    func pause() {
+        cancelPendingSubmit()
+        job?.cancel()
+        job = nil
+    }
+
     func perform(_ request: Request) async -> String? {
         guard needsLookup(for: request), !Task.isCancelled,
               let results = await lookup(request.term),
               !Task.isCancelled, needsLookup(for: request) else { return nil }
-        displayed = Answer(term: request.term, results: results)
+        let answer = Answer(term: request.term, results: results)
+        // Backspace can restore the last few answers synchronously. This
+        // buffer belongs to the active query and is discarded on Clear.
+        // The engine reads up to 80 Unicode scalars. Never retain a long
+        // paste in the buffer just to accelerate backspacing.
+        if request.term.utf8.count <= 80 * 4 {
+            if recentAnswers.count == 8 { recentAnswers.removeFirst() }
+            recentAnswers.append(answer)
+        }
+        displayed = answer
+        if !hasDisplayed { hasDisplayed = true }
         return submission == .waiting ? submit() : nil
     }
 
@@ -87,6 +126,18 @@ final class Search {
     /// Stay in the caller's task so a cancelled job can skip the blocking
     /// Rust call before it starts, and always run it off the main actor.
     @concurrent nonisolated private static func systemLookup(_ term: String) async -> Suggestions? {
+        if term.contains("*") || term.contains("?") {
+            return await Patterns.shared.lookup(term)
+        }
+        return Task.isCancelled ? nil : Lexicon.shared.suggest(term)
+    }
+}
+
+// Serialize broad scans. A newer edit cancels any queued work before it
+// enters Rust. Ordinary typing never waits behind a running pattern.
+private actor Patterns {
+    static let shared = Patterns()
+    func lookup(_ term: String) -> Suggestions? {
         Task.isCancelled ? nil : Lexicon.shared.suggest(term)
     }
 }

@@ -6,11 +6,11 @@ The page is black ink on plain system background, and one colour: marker yellow.
 
 **Headwords are set in Atkinson Hyperlegible Next ExtraBold.** The Braille Institute drew it to keep similar letters apart (I, l and 1, or rn and m), and a headword is where people check a spelling letter by letter. Everything else uses the system face, so it follows the reader's own text settings.
 
-**The first result is the answer.** Give the headword room above the part of speech, pronunciation and full first definition. The highlighter beside it saves the word without moving the cursor. Keep the other matches compact, each with a line of its meaning. Spelling guesses all have equal weight.
+**The first result is the answer.** Give the headword room above the part of speech, pronunciation and full first definition. The highlighter beside it saves the word without moving the cursor. Keep the other matches compact, each with a line of its meaning. Mark the leading spelling suggestion as a question. Keep the typed text editable.
 
 **Platform controls stay standard.** Navigation, search fields, toolbars, menus and sheets are the system's own. The identity is in the words.
 
-Keep list actions beside the list. Recent has Clear and Saved has Export. Hide an action when its list is empty. On first launch, the two wildcard examples run real searches and leave the cursor ready to edit. Keep storage and backup details under Privacy & history in About Dictio.
+Keep list actions beside the list. Show Clear when Recent has words. Saved always offers import and enables export when it has words. Offer Undo briefly after removing a saved word. Leave the keyboard ready on first launch. Put tappable wildcard examples where a search comes up empty. Keep history and backup details under Privacy & history in About Dictio.
 
 | Token | Light | Dark |
 | --- | --- | --- |

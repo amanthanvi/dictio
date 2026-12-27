@@ -41,7 +41,6 @@
             android:name=".LookupActivity"
             android:excludeFromRecents="true"
             android:exported="true"
-            android:label="Dictio"
             android:taskAffinity=""
             android:theme="@style/Theme.Dictio.Sheet">
             <intent-filter>

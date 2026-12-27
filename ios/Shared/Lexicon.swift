@@ -45,7 +45,10 @@ final class Lexicon: @unchecked Sendable {
 
     /// Summaries for known headwords, without those missing from this edition.
     func rows(_ words: [String]) -> [Hit] {
-        decode(call(words.joined(separator: "\n")) { dictio_rows(pack, $0, $1) }) ?? []
+        // An unavailable word imported from a quoted CSV field may itself
+        // contain a line break. It cannot be a key in this line-based ABI.
+        let keys = words.filter { !$0.contains("\n") && !$0.contains("\r") }
+        return decode(call(keys.joined(separator: "\n")) { dictio_rows(pack, $0, $1) }) ?? []
     }
 
     lazy var edition: Edition = decode(take(dictio_meta(pack))) ?? Edition(edition: "", headwords: 0, forms: 0)

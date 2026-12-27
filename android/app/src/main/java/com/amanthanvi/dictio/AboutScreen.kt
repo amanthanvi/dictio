@@ -83,6 +83,10 @@ fun AboutScreen(back: () -> Unit) {
                     LinkRow("Privacy policy") { browser.openUri("https://github.com/amanthanvi/dictio/blob/main/docs/privacy.md") }
                 }
 
+                Section("Looking up words")
+                Prose("Tap a word in a definition to read its meaning without leaving the entry.")
+                Prose("Use ? for one missing letter, as in cr?ss. Use * for any number of letters, as in *ology.")
+
                 Section("Sources")
                 LinkRow("Wiktionary, CC BY-SA 4.0") { browser.openUri("https://en.wiktionary.org") }
                 LinkRow("Open English WordNet, CC BY 4.0") { browser.openUri("https://en-word.net") }

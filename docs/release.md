@@ -13,9 +13,31 @@ These need the owner of the accounts.
 
 ## Each release
 
+Before packaging, verify that the public dictionary download and its SHA-256 match the actual app bundles. An edition marked `PACK_PUBLISHED=no` is for local testing. Run the [edition comparison](../data/README.md) and review changes to usage warnings with the article open. Save a copy of the results with the release notes.
+
 1. Raise the version in `ios/project.yml` and `android/app/build.gradle.kts`.
 2. Run `cargo test`, then the tests in Xcode, then `./gradlew connectedDebugAndroidTest`.
 3. iOS: archive the Dictio scheme in Xcode and upload it.
 4. Android: try the minified build on a device or emulator with `./gradlew installLocal`. Then run `./gradlew bundleRelease`, sign the bundle with the upload key and upload it. Never give anyone a `local` build, as it carries a throwaway key.
 
 Review store disclosures when the app or dictionary changes. Dictio collects no data, tracks nobody and shows no ads. Dictionary entries occasionally reference profanity, mature or sexual topics, alcohol, tobacco, drugs and weapons.
+
+## Acceptance on phones
+
+- On an iPhone 13 and Galaxy A16 5G, install a fresh build with airplane mode enabled before first launch. Search for a word, an inflection and an idiom. Confirm that Saved, history controls and an installed English voice work. Repeat without a suitable voice and check the fallback. Keep network capture and app-permission evidence with the build.
+- Measure launch, typing and opening a definition against the [p95 targets](../SPEC.md). Repeat with 10,000 saved words. Submit a broad pattern, type a regular prefix immediately and confirm that only the latest request can open. Record extension footprint and check idle CPU after dismissing it.
+- At the largest text size, use VoiceOver and TalkBack to save from search, open a word in a definition, collapse the preview, go back, remove a word and undo. Repeat with reduced motion and increased contrast. Check the hardware keyboard and run the iOS shortcut from Shortcuts.
+- Share a misspelling from a reading app. Open a suggestion, tap a second word, save it and return to the same passage. Confirm the highlight in the main app and that the original typo is absent from Recent. Repeat with history paused.
+- Upgrade over the previous build with Saved populated. Export and reimport through the system file picker, including an unavailable word. Verify order, counts and recovery after an interrupted write. Check that only Saved participates in device backup.
+
+## Draft store listing
+
+**Dictio — English Dictionary**
+
+*Definitions as you type*
+
+Start typing to see a word’s meaning. Tap a word inside a definition to look it up without losing your place. Find synonyms, check a phrase or highlight a word to keep it.
+
+The English dictionary and thesaurus work offline from the first launch. Your saved words stay on your device, and you can export them at any time. Free, with no ads, accounts or tracking.
+
+Capture the current build separately on each platform. Lead with the definition visible while typing *seren*. Follow with *went* and its connection to *go*, a definition opened inside another entry, and a saved highlight. Show an actual selected-text lookup in a neutral test document. Use only fixture data and keep the dictionary attribution accessible. Recheck every screenshot after editorial updates.

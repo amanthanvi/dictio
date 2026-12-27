@@ -96,7 +96,7 @@ class LexiconTest {
 
     @Test fun exportQuotesCommasAndQuotes() {
         val csv = savedWordsCsv(listOf("ephemeral", "no such \"word\""), lexicon)
-        assertTrue(csv.startsWith("word,part of speech,meaning,source\r\n\"ephemeral\",\"adjective, noun\","))
+        assertTrue(csv.startsWith("word,part of speech,meaning,source\r\n\"ephemeral\",\"adjective\","))
         assertTrue("\"no such \"\"word\"\"\",\"\",\"\"," in csv)
     }
 }
@@ -150,9 +150,26 @@ class FlowTest {
         app.onNodeWithText("Saved").performClick()
         app.onNodeWithText("serene").assertExists()
         app.onNodeWithText("Recent").performClick()
+        app.onNodeWithText("*ology").assertDoesNotExist()
+        app.onNode(hasSetTextAction()).performTextInput("zzzzqqqq")
+        app.waitUntil(5_000) { app.onAllNodesWithText("*ology").fetchSemanticsNodes().isNotEmpty() }
         app.onNodeWithText("*ology").performClick()
         app.onNode(hasSetTextAction()).assertTextContains("*ology").assertIsFocused()
         app.waitUntil(5_000) { app.onAllNodesWithText("technology").fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    @Test fun removingFromSavedCanBeUndoneWithoutOpeningTheWord() {
+        val library = context.library
+        app.runOnIdle { library.setSaved("chrysalis", true) }
+        try {
+            app.onNodeWithText("Saved").performClick()
+            app.onNodeWithContentDescription("Remove chrysalis").performClick()
+            app.onNodeWithText("Undo").performClick()
+            app.onNodeWithText("chrysalis").assertExists()
+            app.onNodeWithContentDescription("Remove chrysalis").assertExists()
+        } finally {
+            app.runOnIdle { library.setSaved("chrysalis", false) }
+        }
     }
 
     @Test fun historyControlsStayUnderPrivacy() {

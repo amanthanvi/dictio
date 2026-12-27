@@ -25,6 +25,10 @@ struct AboutScreen: View {
                 } footer: {
                     Text("GitHub issues are public. Leave out personal details.")
                 }
+                Section("Looking up words") {
+                    Text("Tap a word in a definition to read its meaning without leaving the entry.")
+                    Text("Use ? for one missing letter, as in cr?ss. Use * for any number of letters, as in *ology.")
+                }
                 Section {
                     Link("Wiktionary, CC BY-SA 4.0", destination: URL(string: "https://en.wiktionary.org")!)
                     Link("Open English WordNet, CC BY 4.0", destination: URL(string: "https://en-word.net")!)

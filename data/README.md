@@ -12,7 +12,7 @@ The built file is a derivative of Wiktionary, so it is licensed under CC BY-SA 4
 
 ## Getting it
 
-`scripts/fetch-pack.sh` downloads the current edition to `build/en.dictio` and checks its hash.
+`scripts/fetch-pack.sh` verifies an existing `build/en.dictio` or installs a verified replacement. Until a new pack is published it rebuilds from the pinned source edition. A failed verification leaves the installed file untouched.
 
 To build it yourself, run `scripts/build-pack.sh`. It fetches the inputs listed in `edition.env`, checks them, and writes the same file. It needs about 8 GB of memory.
 
@@ -34,9 +34,14 @@ cargo run --release --example try -p dictio-core -- build/en.dictio ephem "take 
 
 1. Download the current English extract from Kaikki.
 2. Run `dictio-builder distill <dump.jsonl> ~/.cache/dictio/src/words.jsonl`. This keeps only the fields the dictionary uses.
-3. Set the new date in `edition.env`, run `scripts/build-pack.sh`, and record the new hashes.
+3. Record the input hashes and set `SOURCE_EDITION` to the release containing the source extract. For editorial-only revisions keep the previous source release. Set `EDITION` to the new identifier and `PACK_PUBLISHED=no`. Preserve the previous pack for comparison. Run `scripts/build-pack.sh`, record the SHA-256 and repeat with `scripts/build-pack.sh --verify`.
 4. Check every entry in the file: `DICTIO_PACK=$PWD/build/en.dictio cargo test --release -p dictio-core -- --ignored`. Then run the iOS and Android tests, which look up real words in it.
-5. Attach `en.dictio` and `words.jsonl.zst` to a GitHub release named `data-<date>`.
+5. Run `scripts/check-quality.sh compare old.dictio build/en.dictio --fail-on-regression`. Review added and missing words, changed answers, spelling order, sensitive labels, redirects and size. Confirm a Saved fixture from the previous edition reopens with every original spelling, including unavailable words.
+6. Before distributing apps, publish `en.dictio` on the public `data-<edition>` release with CC BY-SA 4.0 attribution and the corresponding builder revision. Publish `words.jsonl.zst` for a new source edition. Verify a clean download before changing `PACK_PUBLISHED` to `yes`.
+
+## Search answers
+
+`builder/src/preview.rs` prepares the preview during the build. It follows short, unambiguous form chains and checks selected readings against their source senses. Shorter readings adapt the cited Wiktionary senses under the same licence. Full articles retain other meanings and usage labels. The tab-separated summary now pairs one part of speech or a form relationship with its explanation. The record layout is unchanged.
 
 ## What is left out
 

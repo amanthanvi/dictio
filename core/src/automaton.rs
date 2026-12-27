@@ -23,8 +23,10 @@ pub struct TypoState {
     row: [u8; BAND],
     /// The same for one letter less.
     previous: [u8; BAND],
-    read: usize,
     last: u8,
+    /// Keep the whole state within 16 bytes. A live match can read at most
+    /// two bytes beyond the bounded query.
+    read: u32,
 }
 
 impl<'a> Typo<'a> {
@@ -35,7 +37,7 @@ impl<'a> Typo<'a> {
 
     /// Distance between the word and the text read, or `None` beyond the limit.
     pub fn distance(&self, s: &TypoState) -> Option<u8> {
-        let whole = (self.word.len() + MAX_EDITS).checked_sub(s.read)?;
+        let whole = (self.word.len() + MAX_EDITS).checked_sub(s.read as usize)?;
         s.row.get(whole).copied().filter(|&d| d <= self.max)
     }
 }
@@ -62,10 +64,16 @@ impl Automaton for Typo<'_> {
 
     fn accept(&self, s: &TypoState, byte: u8) -> TypoState {
         let far = self.max + 1;
-        let read = s.read + 1;
+        let read = s.read.saturating_add(1);
         let mut row = [far; BAND];
         for n in 0..BAND {
-            let Some(length) = (read + n).checked_sub(MAX_EDITS).filter(|&l| l <= self.word.len()) else { continue };
+            let Some(length) = (read as usize)
+                .checked_add(n)
+                .and_then(|l| l.checked_sub(MAX_EDITS))
+                .filter(|&l| l <= self.word.len())
+            else {
+                continue;
+            };
             // One letter more in the text, then one letter more in the word.
             let mut d = s.row.get(n + 1).map_or(far, |d| d + 1);
             if n > 0 {
@@ -232,6 +240,18 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn typo_state_stays_small_and_dead_past_the_end() {
+        assert!(std::mem::size_of::<TypoState>() <= 16);
+        let t = Typo::new("abc", 2);
+        let far = t.max + 1;
+        let dead = TypoState { row: [far; BAND], previous: [far; BAND], last: b'x', read: u32::MAX };
+        let next = t.accept(&dead, b'a');
+        assert_eq!(next.read, u32::MAX, "the count does not wrap");
+        assert!(!t.can_match(&next));
+        assert_eq!(t.distance(&next), None);
     }
 
     #[test]

@@ -8,7 +8,11 @@ Dictio collects nothing. It has no account, no analytics, no advertising and no 
 
 **Backups.** Saved words are included in your device's own backup, such as iCloud or Google backup, if you use one. Recent words are not. Dictio has no access to those backups.
 
-**Text from other apps.** When you choose Dictio for selected text, it reads that text to look it up, on your device.
+**Text from other apps.** When you choose Dictio for selected text, it looks up the selection on your device. An unsuccessful selection is never stored as a recent word. Opening an entry from the sheet follows your history setting.
+
+**Import and export.** Dictio reads the file you select and merges words on your device. A CSV export contains your saved words, definitions and source links. You choose where it goes. A cloud file provider or sharing destination you choose may transfer the file under its own privacy policy.
+
+**Shortcuts and copying.** On iOS the Define a word action returns a definition to the shortcut that called it. It does not record a visit. Copying text places it on the system clipboard. Dictio does not monitor your clipboard.
 
 **Pronunciation.** The app asks your device's built-in voice to say a word. On Android it only uses voices that work without a connection.
 
@@ -16,4 +20,4 @@ Dictio collects nothing. It has no account, no analytics, no advertising and no 
 
 **On Android you can check this yourself.** The app's permissions in the system settings do not include network access.
 
-Questions: open an issue in this repository.
+For help, open an issue in this repository. Issues are public, so leave out personal details.

@@ -5,12 +5,35 @@ import UniformTypeIdentifiers
 final class ActionViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
-        let items = (extensionContext?.inputItems as? [NSExtensionItem] ?? []).flatMap { $0.attachments ?? [] }
-        let provider = items.first { $0.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) }
-        Task {
-            let shared = try? await provider?.loadItem(forTypeIdentifier: UTType.plainText.identifier)
-            show((shared as? String) ?? (shared as? Data).map { String(decoding: $0, as: UTF8.self) } ?? "")
+        let extensionItems = (extensionContext?.inputItems as? [NSExtensionItem]) ?? []
+        let attachments = extensionItems.flatMap { $0.attachments ?? [] }
+        let provider = attachments.first { $0.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) }
+        let inlineFallback = extensionItems.compactMap { $0.attributedContentText?.string }.first { !$0.isEmpty }
+        Task { [weak self] in
+            let loaded: String
+            if let provider {
+                let shared = try? await provider.loadItem(forTypeIdentifier: UTType.plainText.identifier)
+                loaded = Self.extractText(from: shared) ?? inlineFallback ?? ""
+            } else {
+                loaded = inlineFallback ?? ""
+            }
+            self?.show(loaded)
         }
+    }
+
+    private nonisolated static func extractText(from item: (any NSSecureCoding)?) -> String? {
+        if let string = item as? String {
+            return string
+        }
+        if let attributed = item as? NSAttributedString {
+            return attributed.string
+        }
+        if let data = item as? Data {
+            // Avoid decoding huge arbitrary payloads; selections above a few kilobytes never match.
+            guard data.count <= SelectedLookup.maxRawInspectScalars * 4 else { return "" }
+            return String(decoding: data, as: UTF8.self)
+        }
+        return nil
     }
 
     private func show(_ text: String) {
@@ -25,24 +48,38 @@ final class ActionViewController: UIViewController {
     }
 }
 
-private struct SharedLookup: View {
-    private struct Stop: Hashable {
-        var word: String
-        var stay: Bool
-    }
+private enum RecoveryPhase: Equatable {
+    case loading
+    case resolved(SelectedRecovery)
+}
 
-    var text: String
-    var done: () -> Void
+private struct SharedLookup: View {
+    let text: String
+    let done: () -> Void
+    private let root: Route?
     @State private var library = Library()
-    @State private var path: [Stop] = []
+    @State private var path: [Route] = []
+    @State private var recovery: RecoveryPhase
+
+    init(text: String, done: @escaping () -> Void) {
+        self.text = text
+        self.done = done
+        let exact = SelectedLookup.resolveExact(text).map { Route(word: $0) }
+        self.root = exact
+        if exact != nil || !SelectedLookup.canAttemptRecovery(text) {
+            _recovery = State(initialValue: .resolved(.none))
+        } else {
+            _recovery = State(initialValue: .loading)
+        }
+    }
 
     var body: some View {
         NavigationStack(path: $path) {
             Group {
-                if let word = Lexicon.shared.resolve(text, maybeStart: true) {
-                    entry(Stop(word: word, stay: false))
+                if let root {
+                    entry(root)
                 } else {
-                    ContentUnavailableView(title, systemImage: "character.book.closed", description: Text("Select a single word or a short phrase."))
+                    recoveryBody
                 }
             }
             .toolbar {
@@ -53,31 +90,185 @@ private struct SharedLookup: View {
                     }
                 }
             }
-            .navigationDestination(for: Stop.self, destination: entry)
+            .navigationDestination(for: Route.self, destination: entry)
         }
+        .modifier(StorageIssueAlertModifier(library: library))
+        .onDisappear { library.finishVisits() }
         .environment(library)
         .tint(.primary)
     }
 
-    private var title: String {
-        let words = text.split(whereSeparator: \.isWhitespace)
-        return (1...4).contains(words.count) && text.count < 60 ? "No entry for “\(words.joined(separator: " "))”" : "Nothing to look up"
+    @ViewBuilder
+    private var recoveryBody: some View {
+        switch recovery {
+        case .loading:
+            ProgressView()
+                .accessibilityLabel("Looking up selection")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .task {
+                    let result = await SelectedLookup.recover(text)
+                    guard !Task.isCancelled else { return }
+                    recovery = .resolved(result)
+                }
+        case .resolved(.suggestions(let query, let hits)):
+            RecoveryListView(
+                heading: "No entry for “\(query)”",
+                subtitle: "Did you mean:",
+                hits: hits,
+                open: { open(Route(word: $0)) }
+            )
+        case .resolved(.words(let query, let hits)):
+            RecoveryListView(
+                heading: "No entry for “\(query)”",
+                subtitle: "Words in your selection:",
+                hits: hits,
+                open: { open(Route(word: $0)) }
+            )
+        case .resolved(.none):
+            ContentUnavailableView(
+                SelectedLookup.unavailableTitle(for: text),
+                systemImage: "character.book.closed",
+                description: Text("Select a single word or a short phrase.")
+            )
+        }
+    }
+
+    /// Deduplicates rapid double taps without disturbing existing entries on the stack.
+    private func open(_ next: Route) {
+        let current = path.last ?? root
+        guard current != next else { return }
+        path.append(next)
     }
 
     @ViewBuilder
-    private func entry(_ stop: Stop) -> some View {
-        if let page = Lexicon.shared.page(stop.word, stay: stop.stay) {
+    private func entry(_ stop: Route) -> some View {
+        if let plan = stop.plan {
+            let page = plan.page
             let saved = library.isSaved(page.word)
-            EntryView(page: page) { path.append(Stop(word: $0, stay: $1)) }
+            EntryView(plan: plan) { open(Route(word: $0, stay: $1)) }
+                .navigationTitle("")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button(saved ? "Remove highlight" : "Highlight and save", systemImage: "highlighter") {
-                            library.setSaved(page.word, !saved)
+                            library.setSavedInBackground(page.word, !saved)
                         }
+                        .symbolVariant(saved ? .fill : .none)
                     }
                 }
+                .sensoryFeedback(.selection, trigger: saved)
                 .onAppear { library.record(page.word) }
+        } else {
+            ContentUnavailableView("“\(stop.word)” is not in this edition", systemImage: "character.book.closed")
+        }
+    }
+}
+
+private struct RecoveryListView: View {
+    @Environment(Library.self) private var library
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    let heading: String
+    let subtitle: String
+    let hits: [Hit]
+    let open: (String) -> Void
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(heading)
+                        .font(.title3.bold())
+                        .accessibilityAddTraits(.isHeader)
+                    Text(subtitle)
+                        .font(.subheadline)
+                        .foregroundStyle(Color.quiet)
+                }
+                .padding(.top, 12)
+                .padding(.bottom, 12)
+
+                ForEach(hits) { hit in
+                    let saved = library.isSaved(hit.word)
+                    Button { open(hit.word) } label: {
+                        HStack(alignment: .center, spacing: 12) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                if hit.pos.isEmpty {
+                                    headword(hit.word, saved: saved)
+                                } else {
+                                    ViewThatFits(in: .horizontal) {
+                                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                            headword(hit.word, saved: saved)
+                                            posLabel(hit.pos)
+                                        }
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            headword(hit.word, saved: saved)
+                                            posLabel(hit.pos)
+                                        }
+                                    }
+                                }
+                                if !hit.gloss.isEmpty {
+                                    Text(hit.gloss)
+                                        .font(.subheadline)
+                                        .foregroundStyle(Color.quiet)
+                                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                                        .multilineTextAlignment(.leading)
+                                }
+                            }
+                            Spacer(minLength: 0)
+                            Image(systemName: "chevron.forward")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(Color.quiet)
+                                .accessibilityHidden(true)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .padding(.vertical, 10)
+                        .contentShape(.rect)
+                        .accessibilityElement(children: .combine)
+                    }
+                    .buttonStyle(.plain)
+                    .overlay(alignment: .bottom) { Divider() }
+                }
+            }
+            .frame(maxWidth: 640, alignment: .leading)
+            .padding(.horizontal, 20)
+            .frame(maxWidth: .infinity)
+        }
+        .navigationTitle("")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    @ViewBuilder
+    private func headword(_ word: String, saved: Bool) -> some View {
+        if saved {
+            Headword(word: word, size: 18, style: .body, saved: true)
+        } else {
+            Text(word).font(.headword(18, relativeTo: .body))
+        }
+    }
+
+    private func posLabel(_ pos: String) -> some View {
+        Text(pos)
+            .font(.footnote)
+            .foregroundStyle(Color.quiet)
+            .lineLimit(1)
+    }
+}
+
+/// Observes `library.storageIssue` in isolation so storage alerts never invalidate `NavigationStack`.
+private struct StorageIssueAlertModifier: ViewModifier {
+    let library: Library
+
+    func body(content: Content) -> some View {
+        content.alert(
+            "Library",
+            isPresented: Binding(
+                get: { library.storageIssue != nil },
+                set: { if !$0 { library.storageIssue = nil } }
+            ),
+            presenting: library.storageIssue
+        ) { _ in
+            Button("OK", role: .cancel) { library.storageIssue = nil }
+        } message: { issue in
+            Text(issue)
         }
     }
 }

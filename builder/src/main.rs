@@ -11,10 +11,19 @@
 
 mod edit;
 mod entry;
+mod preview;
 mod raw;
 mod wordnet;
 
-use std::{collections::{HashMap, HashSet}, error::Error, fs::File, io::Write, path::Path, process::Command, time::Instant};
+use std::{
+    collections::{HashMap, HashSet},
+    error::Error,
+    fs::File,
+    io::Write,
+    path::Path,
+    process::Command,
+    time::Instant,
+};
 
 use dictio_core::pack::{ALIAS, write};
 use dictio_core::text::key;
@@ -80,11 +89,8 @@ fn edit_all(sources: &Path, frequency: &Frequency, only: Option<&[&str]>) -> Res
     let known = |w: &str| pages.binary_search_by(|p| p[0].word.as_str().cmp(w)).is_ok();
     let wanted = |w: &str| only.is_none_or(|o| o.contains(&w));
     let crude: HashSet<&str> = pages.par_iter().filter(|p| edit::crude(p)).map(|p| p[0].word.as_str()).collect();
-    let context = edit::Context {
-        known: &known,
-        zipf: &|w| frequency.zipf(w).unwrap_or(0.0),
-        crude: &|w| crude.contains(w),
-    };
+    let context =
+        edit::Context { known: &known, zipf: &|w| frequency.zipf(w).unwrap_or(0.0), crude: &|w| crude.contains(w) };
 
     let mut entries: Vec<(String, Entry)> = pages
         .par_iter()
@@ -106,15 +112,42 @@ fn edit_all(sources: &Path, frequency: &Frequency, only: Option<&[&str]>) -> Res
         (same[0].0.clone(), Entry { see, ..Entry::default() })
     }));
 
+    // The small "show" command needs the same base articles as a full build.
+    if only.is_some() {
+        for _ in 0..3 {
+            let bases: HashSet<_> = entries
+                .iter()
+                .filter_map(|(_, e)| e.see.first().map(|(word, _)| word.as_str()))
+                .filter(|word| !entries.iter().any(|(w, _)| w == word))
+                .collect();
+            if bases.is_empty() {
+                break;
+            }
+            let additional: Vec<_> = bases
+                .into_iter()
+                .filter_map(|word| {
+                    let page = pages[pages.binary_search_by(|p| p[0].word.as_str().cmp(word)).ok()?];
+                    Some((word.to_owned(), edit::entry(word, page, &context)))
+                })
+                .collect();
+            entries.extend(additional);
+        }
+    }
     entries.retain(|(_, e)| !e.see.is_empty() || !e.words.is_empty());
     for (word, e) in &mut entries {
+        if word == "alot" {
+            // The frequent spacing error and the spelling of "allot" both exist.
+            e.see.sort_by_key(|(base, _)| base != "a lot");
+        }
         e.thesaurus = wordnet.remove(word).unwrap_or_default();
         if !crude.contains(word.as_str()) {
             for group in &mut e.thesaurus {
+                group.opposite.retain(|w| !crude.contains(w.as_str()));
                 group.similar.retain(|w| !crude.contains(w.as_str()));
             }
             e.thesaurus.retain(|g| !g.similar.is_empty() || !g.opposite.is_empty());
         }
+        edit::refine_groups(word, e);
     }
     // Returning this memory piece by piece takes longer than the work above.
     drop(crude);
@@ -124,8 +157,12 @@ fn edit_all(sources: &Path, frequency: &Frequency, only: Option<&[&str]>) -> Res
 
 fn show(sources: &Path, words: &[&str]) -> Result<(), Failure> {
     let frequency = Frequency::load(sources)?;
-    for (word, entry) in edit_all(sources, &frequency, Some(words))? {
-        println!("{}", serde_json::json!({ "word": word, "preview": preview(&entry), "entry": entry }));
+    let entries = edit_all(sources, &frequency, Some(words))?;
+    let previews = preview::summaries(&entries);
+    for ((word, entry), preview) in entries.into_iter().zip(previews) {
+        if words.contains(&word.as_str()) {
+            println!("{}", serde_json::json!({ "word": word, "preview": preview, "entry": entry }));
+        }
     }
     Ok(())
 }
@@ -139,12 +176,14 @@ fn build(sources: &Path, edition: &str, output: &str, level: i32) -> Result<(), 
 
     let variants: HashMap<String, edit::Variant> =
         entries.par_iter().filter_map(|(w, e)| Some((w.clone(), edit::variant(e)?))).collect();
+    let previews = preview::summaries(&entries);
     let mut items: Vec<write::Item> = entries
         .into_par_iter()
-        .map(|(word, e)| write::Item {
+        .zip(previews)
+        .map(|((word, e), preview)| write::Item {
             key: key(&word),
             rank: rank(&word, &e, &frequency),
-            preview: preview(&e),
+            preview,
             json: serde_json::to_string(&e).expect("serialisable"),
             display: word,
         })
@@ -171,7 +210,12 @@ fn build(sources: &Path, edition: &str, output: &str, level: i32) -> Result<(), 
     let raw_size: usize = compressed.iter().map(|c| c.1).sum();
     let pack = write::assemble(&items, &compressed, &meta.to_string());
     std::fs::write(output, &pack)?;
-    step(&format!("{} MB from {} MB in {} blocks. {meta}", pack.len() / 1_000_000, raw_size / 1_000_000, compressed.len()));
+    step(&format!(
+        "{} MB from {} MB in {} blocks. {meta}",
+        pack.len() / 1_000_000,
+        raw_size / 1_000_000,
+        compressed.len()
+    ));
     Ok(())
 }
 
@@ -221,6 +265,11 @@ fn rank(word: &str, e: &Entry, frequency: &Frequency) -> u8 {
     let senses: usize = e.words.iter().flat_map(|h| &h.parts).map(|p| p.senses.len()).sum();
     let common = frequency.zipf(word).unwrap_or(0.0) * 15.0;
     let mut rank = (common + senses.min(8) as f32).min(127.0) as u8;
+    // Component frequencies underestimate fixed expressions relative to a
+    // literal combination of common words (e.g. "break the Internet").
+    if matches!(word, "break the ice" | "red herring" | "piece of cake" | "take into account" | "in spite of") {
+        rank = rank.max(72);
+    }
     if e.crude {
         rank = rank.saturating_sub(45);
     }
@@ -261,7 +310,17 @@ fn gloss(item: &write::Item) -> &str {
 /// it long without making it important.
 fn listing(item: &write::Item) -> bool {
     let names = ["surname", "given name", "number of", "placename", "Any of"];
-    let places = ["A town", "A village", "A city", "A hamlet", "A suburb", "A census", "An unincorporated", "A small", "A local"];
+    let places = [
+        "A town",
+        "A village",
+        "A city",
+        "A hamlet",
+        "A suburb",
+        "A census",
+        "An unincorporated",
+        "A small",
+        "A local",
+    ];
     names.iter().any(|w| gloss(item).contains(w)) || places.iter().any(|w| gloss(item).starts_with(w))
 }
 
@@ -289,27 +348,9 @@ fn leading_spelling(items: &[write::Item], group: &[usize], variants: &HashMap<S
     // Names are rarer than words, unless there is much more to say about the
     // name: nearly every "english" is *English*.
     let fuller = |n: usize| items[n].json.len() * 4 > first.json.len() * 7;
-    group[1..].iter().copied().find(|&n| own(n) && !initialism(n) && !listing(&items[n]) && fuller(n)).unwrap_or(group[0])
-}
-
-fn preview(e: &Entry) -> String {
-    if let Some((_, text)) = e.see.first() {
-        return format!("\t{text}");
-    }
-    let mut pos: Vec<&str> = Vec::new();
-    for p in e.words.iter().flat_map(|h| &h.parts) {
-        if !pos.contains(&p.pos.as_str()) {
-            pos.push(&p.pos);
-        }
-    }
-    let mut first = e.words.first().and_then(|h| h.parts.first()).and_then(|p| p.senses.first());
-    // Some meanings only introduce the ones under them.
-    let heading = |s: &entry::Sense| {
-        s.gloss.ends_with(':') || ["Senses ", "Mental senses ", "To do with "].iter().any(|p| s.gloss.starts_with(p))
-    };
-    if let Some(inner) = first.filter(|s| heading(s)).and_then(|s| s.sub.first()) {
-        first = Some(inner);
-    }
-    let gloss = first.map(|s| s.gloss.as_str());
-    format!("{}\t{}", pos.join(", "), gloss.unwrap_or_default())
+    group[1..]
+        .iter()
+        .copied()
+        .find(|&n| own(n) && !initialism(n) && !listing(&items[n]) && fuller(n))
+        .unwrap_or(group[0])
 }

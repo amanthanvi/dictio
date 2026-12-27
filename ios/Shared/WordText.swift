@@ -1,4 +1,6 @@
+import CoreText
 import SwiftUI
+import UIKit
 
 /// Prose in which every word can be tapped to look it up.
 struct WordText: View {
@@ -8,9 +10,32 @@ struct WordText: View {
     var selected: Int?
     var open: (_ word: String, _ sentenceStart: Bool, _ index: Int) -> Void
 
+    @Environment(\.font) private var font
+    @Environment(\.fontResolutionContext) private var fontContext
+    @Environment(\.layoutDirection) private var layoutDirection
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.proseCopyActions) private var copyActions
+
     var body: some View {
-        LinkedWordText(label: label, text: text, faint: faint, selected: selected, open: open)
-            .equatable()
+        let baseFont = font ?? .body
+        let resolvedFont = baseFont.resolve(in: fontContext).ctFont
+        let resolvedLabelFont: CTFont? = label.isEmpty ? nil : baseFont.italic().resolve(in: fontContext).ctFont
+        let firstBaseline = ceil(CTFontGetAscent(resolvedFont))
+        ProseRepresentable(
+            label: label,
+            text: text,
+            faint: faint,
+            selected: selected,
+            font: resolvedFont,
+            labelFont: resolvedLabelFont,
+            rtl: layoutDirection == .rightToLeft,
+            dark: colorScheme == .dark,
+            highContrast: colorSchemeContrast == .increased,
+            copyActions: copyActions,
+            open: open
+        )
+        .alignmentGuide(.firstTextBaseline) { _ in firstBaseline }
     }
 
     nonisolated static func words(in text: String) -> [Range<String.Index>] {
@@ -63,106 +88,445 @@ struct WordText: View {
         }
         return result
     }
+
+    nonisolated static func utf16Ranges(for words: [Range<String.Index>], in text: String) -> [Range<Int>] {
+        let utf16 = text.utf16
+        var result: [Range<Int>] = []
+        result.reserveCapacity(words.count)
+        var cursor = utf16.startIndex
+        var offset = 0
+        for word in words {
+            offset += utf16.distance(from: cursor, to: word.lowerBound)
+            let length = utf16.distance(from: word.lowerBound, to: word.upperBound)
+            result.append(offset..<(offset + length))
+            offset += length
+            cursor = word.upperBound
+        }
+        return result
+    }
 }
 
-private struct LinkedWordText: View, Equatable {
+private struct ProseRepresentable: UIViewRepresentable {
     let label: String
     let text: String
     let faint: Bool
     let selected: Int?
+    let font: CTFont
+    let labelFont: CTFont?
+    let rtl: Bool
+    let dark: Bool
+    let highContrast: Bool
+    let copyActions: [ProseCopyAction]
     let open: (_ word: String, _ sentenceStart: Bool, _ index: Int) -> Void
 
-    private static let linkURLs: [URL] = (0..<64).compactMap { URL(string: "dictio:/\($0)") }
-
-    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.label == rhs.label && lhs.text == rhs.text && lhs.faint == rhs.faint && lhs.selected == rhs.selected
+    func makeUIView(context: Context) -> ProseTextView {
+        ProseTextView()
     }
 
-    var body: some View {
-        let words = WordText.words(in: text)
-        (label.isEmpty ? Text(linked(words)) : Text("\(Text(label).italic().foregroundStyle(Color.quiet))  \(Text(linked(words)))"))
-            // Links take the tint, which is what keeps them from looking like links.
-            .tint(faint ? Color.quiet : .primary)
-            .foregroundStyle(faint ? Color.quiet : .primary)
-            .environment(\.openURL, OpenURLAction { url in
-                guard let n = Int(url.lastPathComponent), words.indices.contains(n) else { return .discarded }
-                open(String(text[words[n]]), WordText.startsSentence(words[n], in: text), n)
-                return .handled
-            })
-            // One link per word would bury the sentence, so VoiceOver reads it
-            // whole and offers the words as actions.
-            .accessibilityRepresentation {
-                Text(label.isEmpty ? text : "\(label). \(text)").accessibilityActions {
-                    ForEach(WordText.notable(words, in: text), id: \.self) { n in
-                        let word = String(text[words[n]])
-                        Button("Look up \(word)") { open(word, WordText.startsSentence(words[n], in: text), n) }
-                    }
+    func updateUIView(_ uiView: ProseTextView, context: Context) {
+        uiView.copyActions = copyActions
+        uiView.update(
+            label: label,
+            text: text,
+            faint: faint,
+            selected: selected,
+            font: font,
+            labelFont: labelFont,
+            rtl: rtl,
+            dark: dark,
+            highContrast: highContrast,
+            open: open
+        )
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: ProseTextView, context: Context) -> CGSize? {
+        if let width = proposal.width {
+            if width <= 0 { return CGSize(width: 0, height: uiView.singleLineHeight) }
+            if !width.isFinite { return uiView.measure(width: 10_000) }
+            return uiView.measure(width: width)
+        }
+        return uiView.measure(width: 10_000)
+    }
+}
+
+/// A sentence is one accessibility element. Words are resolved on demand.
+final class ProseTextView: UIView, UIContentSizeCategoryAdjusting, UIContextMenuInteractionDelegate {
+    var adjustsFontForContentSizeCategory: Bool = true
+
+    /// Optional native contextual copy actions (e.g. meaning or example copy).
+    /// Setting this never reflows CoreText lines and installs the context menu only when needed.
+    var copyActions: [ProseCopyAction] = [] {
+        didSet {
+            guard copyActions != oldValue else { return }
+            cachedCustomActions = nil
+            hasCachedCustomActions = false
+            syncContextMenuInteraction()
+        }
+    }
+
+    private var label = ""
+    private var text = ""
+    private var faint = false
+    private var selected: Int?
+    private var font: CTFont?
+    private var labelFont: CTFont?
+    private var rtl = false
+    private var dark = false
+    private var highContrast = false
+    private var onOpen: ((_ word: String, _ sentenceStart: Bool, _ index: Int) -> Void)?
+
+    private var framesetter: CTFramesetter?
+    private var fullLength = 0
+    private var leadUTF16 = 0
+    private(set) var currentLayout: ProseLayout?
+    /// Increments only when CoreText re-typesets lines; selecting a word leaves this unchanged.
+    private(set) var layoutGeneration = 0
+    private(set) var underlineRects: [CGRect] = []
+
+    // Tokenization and VoiceOver custom actions stay nil until actually needed.
+    private var cachedWords: [Range<String.Index>]?
+    private var cachedWordUTF16: [Range<Int>]?
+    private var cachedCustomActions: [UIAccessibilityCustomAction]?
+    private var hasCachedCustomActions = false
+    private var contextMenuInteraction: UIContextMenuInteraction?
+
+    private(set) lazy var tapRecognizer: UITapGestureRecognizer = {
+        let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
+        tap.cancelsTouchesInView = false
+        tap.delaysTouchesBegan = false
+        tap.delaysTouchesEnded = false
+        return tap
+    }()
+
+    var hasTokenizedWords: Bool { cachedWords != nil }
+    var hasMaterializedAccessibilityActions: Bool { hasCachedCustomActions }
+
+    var singleLineHeight: CGFloat {
+        guard let font else { return 0 }
+        return ceil(CTFontGetAscent(font) + CTFontGetDescent(font) + CTFontGetLeading(font))
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isOpaque = false
+        clipsToBounds = false
+        contentMode = .redraw
+        accessibilityTraits = .staticText
+        addGestureRecognizer(tapRecognizer)
+        registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitAccessibilityContrast.self]) { (self: Self, _) in
+            if !self.label.isEmpty {
+                self.framesetter = nil
+                self.currentLayout = nil
+            }
+            self.setNeedsDisplay()
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func update(
+        label: String,
+        text: String,
+        faint: Bool,
+        selected: Int?,
+        font: CTFont,
+        labelFont: CTFont?,
+        rtl: Bool,
+        dark: Bool,
+        highContrast: Bool,
+        open: @escaping (_ word: String, _ sentenceStart: Bool, _ index: Int) -> Void
+    ) {
+        self.onOpen = open
+
+        let textChanged = self.text != text
+        let labelChanged = self.label != label
+        let fontChanged = !fontsEqual(self.font, font) || !fontsEqual(self.labelFont, labelFont)
+        let colorChanged = self.faint != faint || self.dark != dark || self.highContrast != highContrast
+        let directionChanged = self.rtl != rtl
+        let needsRetypeset = textChanged || labelChanged || fontChanged || directionChanged || (colorChanged && !label.isEmpty)
+
+        if textChanged || labelChanged {
+            self.label = label
+            self.text = text
+            let hasContent = !text.isEmpty || !label.isEmpty
+            isAccessibilityElement = hasContent
+            accessibilityLabel = label.isEmpty ? text : "\(label). \(text)"
+            if textChanged {
+                cachedWords = nil
+                cachedWordUTF16 = nil
+                cachedCustomActions = nil
+                hasCachedCustomActions = false
+            }
+        }
+
+        if needsRetypeset {
+            self.faint = faint
+            self.font = font
+            self.labelFont = labelFont
+            self.rtl = rtl
+            self.dark = dark
+            self.highContrast = highContrast
+            self.selected = selected
+            framesetter = nil
+            currentLayout = nil
+            underlineRects = []
+            setNeedsDisplay()
+            return
+        }
+
+        var needsRedraw = false
+        if colorChanged {
+            self.faint = faint
+            self.dark = dark
+            self.highContrast = highContrast
+            needsRedraw = true
+        }
+        if self.selected != selected {
+            self.selected = selected
+            recomputeUnderline()
+            needsRedraw = true
+        }
+        if needsRedraw {
+            setNeedsDisplay()
+        }
+    }
+
+    func measure(width: CGFloat) -> CGSize {
+        let safeWidth = max(1, width)
+        if let layout = currentLayout, layout.matches(width: safeWidth) {
+            return layout.size
+        }
+        guard let font else { return .zero }
+        let fs = ensureFramesetter()
+        let layout = ProseLayout.build(framesetter: fs, fullLength: fullLength, font: font, width: safeWidth)
+        currentLayout = layout
+        layoutGeneration += 1
+        if selected != nil {
+            recomputeUnderline()
+        } else if !underlineRects.isEmpty {
+            underlineRects.removeAll(keepingCapacity: true)
+        }
+        if bounds.size != .zero {
+            setNeedsDisplay()
+        }
+        return layout.size
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard bounds.width > 0 else { return }
+        if let layout = currentLayout, layout.matches(width: bounds.width) { return }
+        _ = measure(width: bounds.width)
+        setNeedsDisplay()
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard bounds.width > 0, let ctx = UIGraphicsGetCurrentContext() else { return }
+        _ = measure(width: bounds.width)
+        guard let layout = currentLayout, !layout.lines.isEmpty else { return }
+
+        let ink = resolvedInkColor(faint: faint)
+        ctx.saveGState()
+        ctx.textMatrix = .identity
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.setFillColor(ink)
+        for info in layout.lines {
+            ctx.textPosition = CGPoint(x: info.originX, y: -info.baselineY)
+            CTLineDraw(info.line, ctx)
+        }
+        ctx.restoreGState()
+
+        if !underlineRects.isEmpty {
+            ctx.setFillColor(ink)
+            for underline in underlineRects {
+                ctx.fill(underline)
+            }
+        }
+    }
+
+    func hitWord(at point: CGPoint) -> Int? {
+        guard bounds.width > 0 || currentLayout != nil else { return nil }
+        if bounds.width > 0 {
+            _ = measure(width: bounds.width)
+        }
+        guard let layout = currentLayout else { return nil }
+        let (_, utf16Ranges) = ensureWords()
+        return layout.hitWord(at: point, wordUTF16Ranges: utf16Ranges, leadUTF16: leadUTF16)
+    }
+
+    @discardableResult
+    func tap(at point: CGPoint) -> Int? {
+        guard let index = hitWord(at: point) else { return nil }
+        let (words, _) = ensureWords()
+        guard words.indices.contains(index) else { return nil }
+        let range = words[index]
+        onOpen?(String(text[range]), WordText.startsSentence(range, in: text), index)
+        return index
+    }
+
+    @objc private func handleTap(_ recognizer: UITapGestureRecognizer) {
+        guard recognizer.state == .ended else { return }
+        tap(at: recognizer.location(in: self))
+    }
+
+    // VoiceOver queries custom actions only when this element is inspected.
+    override var accessibilityCustomActions: [UIAccessibilityCustomAction]? {
+        get {
+            if hasCachedCustomActions {
+                return cachedCustomActions?.isEmpty == true ? nil : cachedCustomActions
+            }
+            hasCachedCustomActions = true
+            let (words, _) = ensureWords()
+            let notable = WordText.notable(words, in: text)
+            var actions = notable.map { n in
+                let range = words[n]
+                let word = String(text[range])
+                let sentenceStart = WordText.startsSentence(range, in: text)
+                return UIAccessibilityCustomAction(name: "Look up \(word)") { [weak self] _ in
+                    self?.onOpen?(word, sentenceStart, n)
+                    return true
                 }
             }
+            for item in copyActions {
+                actions.append(UIAccessibilityCustomAction(name: item.title) { _ in
+                    CopySupport.copy(item.text, announcement: item.announcement)
+                    return true
+                })
+            }
+            cachedCustomActions = actions
+            return actions.isEmpty ? nil : actions
+        }
+        set {
+            super.accessibilityCustomActions = newValue
+        }
     }
 
-    private func linked(_ words: [Range<String.Index>]) -> AttributedString {
-        var out = AttributedString(text)
-        let utf8 = text.utf8
-        var attrPos = out.utf8.startIndex
-        var strPos = utf8.startIndex
-        var attrs = AttributeContainer()
-        for (n, word) in words.enumerated() {
-            if word.lowerBound > strPos {
-                attrPos = out.utf8.index(attrPos, offsetBy: utf8.distance(from: strPos, to: word.lowerBound))
-            }
-            let attrEnd = out.utf8.index(attrPos, offsetBy: utf8.distance(from: word.lowerBound, to: word.upperBound))
-            attrs.link = n < Self.linkURLs.count ? Self.linkURLs[n] : URL(string: "dictio:/\(n)")
-            if n == selected {
-                attrs.underlineStyle = .single
-                out[attrPos..<attrEnd].setAttributes(attrs)
-                attrs.underlineStyle = nil
-            } else {
-                out[attrPos..<attrEnd].setAttributes(attrs)
-            }
-            attrPos = attrEnd
-            strPos = word.upperBound
+    func contextMenuInteraction(
+        _ interaction: UIContextMenuInteraction,
+        configurationForMenuAtLocation location: CGPoint
+    ) -> UIContextMenuConfiguration? {
+        let items = copyActions
+        guard !items.isEmpty else { return nil }
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
+            UIMenu(children: items.map { item in
+                UIAction(title: item.title, image: UIImage(systemName: "doc.on.doc")) { _ in
+                    CopySupport.copy(item.text, announcement: item.announcement)
+                }
+            })
         }
-        return out
+    }
+
+    private func syncContextMenuInteraction() {
+        if copyActions.isEmpty {
+            if let existing = contextMenuInteraction {
+                removeInteraction(existing)
+                contextMenuInteraction = nil
+            }
+        } else if contextMenuInteraction == nil {
+            let interaction = UIContextMenuInteraction(delegate: self)
+            addInteraction(interaction)
+            contextMenuInteraction = interaction
+        }
+    }
+
+    private func ensureWords() -> ([Range<String.Index>], [Range<Int>]) {
+        if let words = cachedWords, let utf16 = cachedWordUTF16 {
+            return (words, utf16)
+        }
+        let words = WordText.words(in: text)
+        let utf16 = WordText.utf16Ranges(for: words, in: text)
+        cachedWords = words
+        cachedWordUTF16 = utf16
+        return (words, utf16)
+    }
+
+    private func ensureFramesetter() -> CTFramesetter {
+        if let fs = framesetter { return fs }
+        let full = label.isEmpty ? text : "\(label)  \(text)"
+        leadUTF16 = label.isEmpty ? 0 : label.utf16.count + 2
+
+        let attributed = CFAttributedStringCreateMutable(nil, 0)!
+        CFAttributedStringReplaceString(attributed, CFRange(location: 0, length: 0), full as CFString)
+        fullLength = CFAttributedStringGetLength(attributed)
+        let fullRange = CFRange(location: 0, length: fullLength)
+
+        if let font {
+            CFAttributedStringSetAttribute(attributed, fullRange, kCTFontAttributeName, font)
+        }
+        let paragraphStyle = ProseLayout.makeParagraphStyle(rtl: rtl)
+        CFAttributedStringSetAttribute(attributed, fullRange, kCTParagraphStyleAttributeName, paragraphStyle)
+
+        if label.isEmpty {
+            // Pull foreground color from CGContext at draw time so Dark Mode
+            // switches never rebuild the framesetter or lines.
+            CFAttributedStringSetAttribute(attributed, fullRange, kCTForegroundColorFromContextAttributeName, kCFBooleanTrue)
+        } else {
+            let quiet = resolvedInkColor(faint: true)
+            let body = resolvedInkColor(faint: faint)
+            CFAttributedStringSetAttribute(attributed, fullRange, kCTForegroundColorAttributeName, body)
+            let labelRange = CFRange(location: 0, length: leadUTF16 - 2)
+            if let labelFont {
+                CFAttributedStringSetAttribute(attributed, labelRange, kCTFontAttributeName, labelFont)
+            }
+            CFAttributedStringSetAttribute(attributed, labelRange, kCTForegroundColorAttributeName, quiet)
+        }
+
+        let fs = CTFramesetterCreateWithAttributedString(attributed)
+        framesetter = fs
+        return fs
+    }
+
+    private func recomputeUnderline() {
+        underlineRects.removeAll(keepingCapacity: true)
+        guard let selected, let layout = currentLayout, let font else { return }
+        let (_, utf16Ranges) = ensureWords()
+        guard utf16Ranges.indices.contains(selected) else { return }
+        underlineRects = layout.underlineRects(for: utf16Ranges[selected], leadUTF16: leadUTF16, font: font)
+    }
+
+    private func resolvedInkColor(faint: Bool) -> CGColor {
+        let traits = ColorTraits.collection(dark: dark, highContrast: highContrast)
+        let color: UIColor = faint ? UIColor(Color.quiet) : .label
+        return color.resolvedColor(with: traits).cgColor
     }
 }
 
-/// A run of related words, each of which opens its entry.
-struct RelatedWords: View {
-    var title: String
-    var words: [String]
-    var open: (String) -> Void
-    @State private var expanded = false
-
-    private static let shown = 8
-
-    var body: some View {
-        let hidden = expanded ? 0 : max(0, words.count - Self.shown - 1)
-        let visible = words.dropLast(hidden)
-        Flow(spacing: 14) {
-            Text(title).font(.subheadline).foregroundStyle(Color.quiet).padding(.vertical, 5).accessibilityHidden(true)
-            ForEach(Array(visible), id: \.self) { word in
-                Button(word) { open(word) }
-                    .accessibilityLabel("\(title): \(word)")
-            }
-            if hidden > 0 {
-                Button("+\(hidden)") { expanded = true }
-                    .foregroundStyle(Color.quiet)
-                    .accessibilityLabel("\(hidden) more")
-            }
-        }
-        .buttonStyle(WordButton())
+func fontsEqual(_ lhs: CTFont?, _ rhs: CTFont?) -> Bool {
+    switch (lhs, rhs) {
+    case (nil, nil): true
+    case let (a?, b?): CFEqual(a, b)
+    default: false
     }
 }
 
-private struct WordButton: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.subheadline.weight(.semibold))
-            .multilineTextAlignment(.leading)
-            .padding(.vertical, 5)
-            .contentShape(.rect.inset(by: -7))
-            .opacity(configuration.isPressed ? 0.4 : 1)
+@MainActor
+enum ColorTraits {
+    private static let lightNormal = UITraitCollection {
+        $0.userInterfaceStyle = .light
+        $0.accessibilityContrast = .normal
+    }
+    private static let lightHigh = UITraitCollection {
+        $0.userInterfaceStyle = .light
+        $0.accessibilityContrast = .high
+    }
+    private static let darkNormal = UITraitCollection {
+        $0.userInterfaceStyle = .dark
+        $0.accessibilityContrast = .normal
+    }
+    private static let darkHigh = UITraitCollection {
+        $0.userInterfaceStyle = .dark
+        $0.accessibilityContrast = .high
+    }
+
+    static func collection(dark: Bool, highContrast: Bool) -> UITraitCollection {
+        switch (dark, highContrast) {
+        case (false, false): lightNormal
+        case (false, true): lightHigh
+        case (true, false): darkNormal
+        case (true, true): darkHigh
+        }
     }
 }
 
@@ -174,6 +538,7 @@ struct Flow: Layout {
         var width: CGFloat?
         var frames: [CGRect] = []
         var size: CGSize = .zero
+        var rowCount: Int = 0
     }
 
     func makeCache(subviews: Subviews) -> Cache { Cache() }
@@ -197,7 +562,7 @@ struct Flow: Layout {
         if let cachedWidth = cache.width,
            cache.frames.count == subviews.count,
            width >= cache.size.width,
-           width <= cachedWidth
+           cache.rowCount <= 1 || width <= cachedWidth
         {
             return (cache.frames, cache.size)
         }
@@ -205,6 +570,7 @@ struct Flow: Layout {
         var line: CGFloat = 0
         var maxX: CGFloat = 0
         var maxY: CGFloat = 0
+        var rows = 1
         var frames: [CGRect] = []
         frames.reserveCapacity(subviews.count)
         let proposal = ProposedViewSize(width: width, height: nil)
@@ -213,6 +579,7 @@ struct Flow: Layout {
             if at.x > 0, at.x + size.width > width {
                 at = CGPoint(x: 0, y: at.y + line)
                 line = 0
+                rows += 1
             }
             let frame = CGRect(origin: at, size: size)
             frames.append(frame)
@@ -222,7 +589,7 @@ struct Flow: Layout {
             line = max(line, size.height)
         }
         let total = CGSize(width: maxX, height: maxY)
-        cache = Cache(width: width, frames: frames, size: total)
+        cache = Cache(width: width, frames: frames, size: total, rowCount: rows)
         return (frames, total)
     }
 }

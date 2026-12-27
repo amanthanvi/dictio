@@ -103,6 +103,24 @@ fn suggestions_put_the_exact_word_first_then_common_ones() {
 }
 
 #[test]
+fn prefix_ranking_preserves_ties_beyond_the_initial_bucket_capacity() {
+    let words: Vec<_> = (0..320).map(|n| format!("prefix{n:03}")).collect();
+    let items = words.iter().map(|word| write::Item {
+        key: key(word),
+        rank: 70,
+        display: word.clone(),
+        preview: format!("noun\tabout {word}"),
+        json: entry("A word."),
+    });
+    let p = write(items.collect(), 500);
+    for limit in [1, 40, 128, 150, 500] {
+        let result = p.suggest("prefix", limit);
+        let found: Vec<_> = result.hits.iter().map(|hit| &hit.word).collect();
+        assert_eq!(found, words.iter().take(limit).collect::<Vec<_>>());
+    }
+}
+
+#[test]
 fn spelling_details_do_not_hide_a_word() {
     let p = pack(200);
     assert_eq!(words(&p, "cafe"), ["café"]);
@@ -123,13 +141,86 @@ fn capitals_choose_between_spellings() {
 }
 
 #[test]
-fn typos_are_offered_only_when_nothing_matches() {
+fn missing_spellings_are_guessed_but_common_prefixes_are_literal() {
     let p = pack(200);
     let s = p.suggest("definately", 10);
     assert!(s.guess);
     assert_eq!(s.hits[0].word, "definitely");
     assert!(!p.suggest("definit", 10).guess);
     assert!(p.suggest("zzzzzzzz", 10).hits.is_empty());
+}
+
+#[test]
+fn a_strong_correction_can_share_a_list_with_rare_completions() {
+    let p = write([("definitely", 91), ("definitlyness", 2), ("definitive", 85), ("definite", 82)]
+        .into_iter().map(|(word, rank)| write::Item {
+            key: key(word), display: word.into(), rank,
+            preview: format!("adjective\tabout {word}"), json: entry("A sense."),
+        }).collect(), 256);
+    let found = p.suggest("definitly", 2);
+    assert!(found.guess);
+    assert_eq!(words(&p, "definitly"), ["definitely", "definitlyness"]);
+    assert!(!p.suggest("definit", 2).guess);
+    assert!(!p.suggest("definitlyness", 2).guess);
+    assert_eq!(p.suggest("definitly", 1).hits.len(), 1);
+    assert!(p.resolve("definitly", false).is_none());
+}
+
+#[test]
+#[ignore = "needs a built dictionary"]
+fn search_answers_and_spelling_recovery_in_the_real_edition() {
+    let p = real();
+    for (query, word) in [("sycology", "psychology"), ("fonetic", "phonetic"), ("nemonik", "mnemonic"),
+        ("alot of", "a lot"), ("alott", "a lot"), ("acommodatoin", "accommodation")] {
+        let result = p.suggest(query, 8);
+        assert!(result.guess, "{query}");
+        assert_eq!(result.hits[0].word, word, "{query}");
+        assert_eq!(result.hits.iter().filter(|h| h.word == word).count(), 1);
+    }
+    for (query, word) in [("Segway", "Segway"), ("segway", "segway"), ("saw", "saw"),
+        ("break the i", "break the ice"), ("red herr", "red herring"), ("sycam", "sycamore")] {
+        let result = p.suggest(query, 8);
+        assert!(!result.guess, "{query}");
+        assert_eq!(result.hits[0].word, word, "{query}");
+    }
+    for (word, relation, meaning) in [("children", "child", "adulthood"), ("dogs", "dog", "animal"),
+        ("went", "go", "travel"), ("running", "run", "foot"), ("geese", "goose", "bird"),
+        ("definately", "definitely", "doubt")] {
+        let hit = p.suggest(word, 1).hits.pop().unwrap();
+        assert_eq!(hit.word, word);
+        assert!(hit.pos.contains(relation) && hit.gloss.contains(meaning), "{hit:?}");
+    }
+    assert!(p.suggest("leaves", 1).hits[0].gloss.contains(" or "));
+    assert_eq!(p.suggest("decade", 1).hits[0].gloss, "A period of ten years.");
+    assert!(p.suggest("exclamation point", 1).hits[0].gloss.contains("symbol !"));
+    for (word, pair) in [("affect", "effect"), ("principle", "principal"), ("imply", "infer")] {
+        assert!(p.lookalikes(p.spelled(word).unwrap()).contains(&pair.to_string()));
+    }
+}
+
+#[test]
+fn typo_ranking_keeps_shared_keys_and_prefers_the_same_first_letter() {
+    // All are one edit from "cot". A different first letter costs 25 points.
+    // "coat" and "Coat" share a key. Equal scores keep dictionary order.
+    let words_and_ranks = [
+        ("coat", 90), ("Coat", 83), ("cost", 90), ("cut", 69), ("cat", 85),
+        ("dot", 105), ("hot", 105), ("lot", 70), ("scot", 105),
+    ];
+    let items = words_and_ranks.into_iter().map(|(word, rank)| write::Item {
+        key: key(word),
+        rank,
+        display: word.to_owned(),
+        preview: format!("noun\tabout {word}"),
+        json: entry("A word."),
+    });
+    let p = write(items.collect(), 200);
+    let expected = ["coat", "cost", "cat", "Coat", "dot", "hot", "scot", "cut"];
+    for limit in [1, 4, 8, 40] {
+        let result = p.suggest("cot", limit);
+        assert!(result.guess);
+        let found: Vec<_> = result.hits.iter().map(|hit| hit.word.as_str()).collect();
+        assert_eq!(found, expected[..limit.min(8)]);
+    }
 }
 
 #[test]

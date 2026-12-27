@@ -17,12 +17,18 @@ An English dictionary and thesaurus for iPhone, iPad and Android. All of it is o
 
 [SPEC.md](SPEC.md) describes the behaviour, [PRODUCT.md](PRODUCT.md) the intent and [DESIGN.md](DESIGN.md) the look.
 
+## Looking up words
+
+Try *went* to see how it relates to *go*, or search for a phrase such as *break the ice*. Tap a word inside a definition to look it up in place. A long press on a search result lets you copy or save it.
+
+Open **Saved** and use its menu to import a UTF-8 word list or a Dictio CSV, or export your collection. See [privacy and backups](docs/privacy.md) and [how we check each edition](data/quality/README.md).
+
 ## Building
 
-You need Rust.
+You need Rust. The current edition is a local rebuild from the previous release’s pinned sources. Until its pack is published, the first build also needs zstd, gzip, unzip and about 8 GB of memory. See [the dictionary build](data/README.md).
 
 ```sh
-scripts/fetch-pack.sh   # the dictionary, 92 MB
+scripts/fetch-pack.sh   # the dictionary, 96.4 MB
 cargo test
 ```
 

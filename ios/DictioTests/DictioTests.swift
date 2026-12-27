@@ -1,9 +1,28 @@
+import AppIntents
 import Foundation
 import Testing
 @testable import Dictio
 
 /// Runs against the real dictionary that ships in the app.
 struct LexiconTests {
+    @Test func shortcutRequiresAnExactEntryAndKeepsTheBaseMeaning() {
+        #expect(DefineWord.definition("went") == "simple past of go — To move or travel from one place to another.")
+        #expect(DefineWord.definition("“red herring”")?.contains("real issue") == true)
+        #expect(DefineWord.definition("fonetic") == nil)
+        #expect(DefineWord.definition("*ology") == nil)
+    }
+
+    @Test func shortcutRunsWithTheInstalledDictionary() async throws {
+        let intent = DefineWord()
+        intent.word = "went"
+        let result = try await intent.perform()
+        #expect(result.value == "simple past of go — To move or travel from one place to another.")
+        intent.word = "fonetic"
+        await #expect(throws: (any Error).self) {
+            _ = try await intent.perform()
+        }
+    }
+
     let lexicon = Lexicon.shared
 
     @Test(arguments: [
@@ -171,11 +190,29 @@ struct LibraryTests {
         let library = Library(folder: folder)
         library.record("private")
         library.setSaved("kept", true)
+        library.finishVisits()
         let excluded = { (name: String) in
             try self.folder.appending(path: name).resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup
         }
         #expect(try excluded("recent.json") == true)
         #expect(try excluded("saved.json") == false)
+    }
+
+    @Test func rapidVisitsRespectOrderAndStayInTheirOwnLibrary() {
+        let app = Library(folder: folder), sheet = Library(folder: folder)
+        let other = Library(folder: folder.appending(path: "other"))
+        for i in 0..<400 {
+            (i.isMultiple(of: 2) ? app : sheet).record("word \(i)")
+            if i.isMultiple(of: 50) { other.record("other \(i)") }
+        }
+        sheet.record("word 250")
+        app.setSaved("one", true)
+        sheet.setSaved("two", true)
+        app.setSaved("one", false)
+        app.reload()
+        #expect(app.recent == ["word 250"] + (200..<400).reversed().filter { $0 != 250 }.map { "word \($0)" })
+        #expect(app.saved == ["two"] && app.isSaved("two") && !app.isSaved("one"))
+        #expect(Library(folder: folder.appending(path: "other")).recent == other.recent)
     }
 }
 
@@ -201,7 +238,7 @@ struct TextTests {
 
     @Test func exportQuotesCommasAndQuotes() {
         let csv = SavedWords(words: ["ephemeral", "no such \"word\""]).csv
-        #expect(csv.hasPrefix("word,part of speech,meaning,source\r\n\"ephemeral\",\"adjective, noun\","))
+        #expect(csv.hasPrefix("word,part of speech,meaning,source\r\n\"ephemeral\",\"adjective\","))
         #expect(csv.contains("\"no such \"\"word\"\"\",\"\",\"\","))
         #expect(csv.contains("https://en.wiktionary.org/wiki/ephemeral#English (CC BY-SA 4.0)"))
     }

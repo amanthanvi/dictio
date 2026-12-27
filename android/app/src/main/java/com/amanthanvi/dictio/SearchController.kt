@@ -20,6 +20,7 @@ internal class SearchController(
     private val onResult: (SearchResult?) -> Unit = {},
     private val maxInFlight: Int = 2,
     initialResult: SearchResult? = null,
+    private val cached: (String) -> Suggestions? = { null },
 ) {
     private class Request(val term: String) {
         var job: Job? = null
@@ -49,8 +50,14 @@ internal class SearchController(
             result = null
             onResult(null)
         } else if (result?.term != term) {
-            request = Request(term)
-            startIfPossible()
+            val hit = cached(term)
+            if (hit != null) {
+                result = SearchResult(term, hit)
+                onResult(result)
+            } else {
+                request = Request(term)
+                startIfPossible()
+            }
         }
     }
 

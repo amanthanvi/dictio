@@ -2,13 +2,16 @@
 
 use std::{cmp::Reverse, ops::Range};
 
-use fst::{Automaton, IntoStreamer, Streamer};
+use fst::Automaton;
 use serde::Serialize;
 
-use crate::automaton::{Glob, Typo};
+use crate::automaton::{Glob, Typo, TypoState};
 use crate::pack::{ALIAS, Pack, Record, unpack};
 use crate::share::share;
 use crate::text::{key, trim_selection};
+
+#[path = "wildcard.rs"]
+mod wildcard;
 
 /// How far below its base word an inflected form ranks in suggestions.
 const FORM_PENALTY: i32 = 30;
@@ -22,7 +25,7 @@ const MAX_QUERY: usize = 80;
 #[derive(Serialize, Debug, PartialEq)]
 pub struct Suggestions {
     pub hits: Vec<Hit>,
-    /// The hits are near spellings, because nothing starts with the query.
+    /// The first hit is a suggested correction. Literal completions can follow.
     pub guess: bool,
 }
 
@@ -34,7 +37,7 @@ pub struct Hit {
     /// A pronunciation shared by all senses, only for the leading result.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ipa: Option<String>,
-    /// The hit is only a form of another word, and `gloss` says which.
+    /// Opens a base word. Resolved forms have the relation in pos and the meaning in gloss.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub form: bool,
 }
@@ -67,17 +70,32 @@ impl Pack {
         let exact = self.exact(&query, &k, true).first().copied();
         let mut hits: Vec<Hit> = exact.and_then(|id| self.answer(id)).into_iter().collect();
         let spellings = self.ids(&k);
+        let ranks = self.ranks();
         let score = |id: u32| {
-            let rank = i32::from(self.ranks()[id as usize] & !ALIAS);
-            if spellings.contains(&id) { rank + SPELLING_BONUS } else { self.score(id) }
+            let rank = ranks[id as usize];
+            if spellings.contains(&id) { i32::from(rank & !ALIAS) + SPELLING_BONUS } else { Self::rank_score(rank) }
         };
-        let rest = self.top(self.prefix(&k).filter(|&id| Some(id) != exact), score, limit * 2);
+        let rest = Self::top(self.prefix(&k), exact, score, limit * 2);
+        // Don't run fuzzy search on the ordinary typing path. A lone obscure
+        // completion can mask a much more likely one-edit correction.
+        let mut guess = false;
+        if exact.is_none() && k.len() >= 5 && rest.first().is_some_and(|&id| score(id) < 24 || k == "alott")
+            && let Some((quality, id)) = self.near(&k).first().copied()
+            && quality >= 12 && !rest.contains(&id) && !self.is_alias(id)
+            && let Some(hit) = self.answer(id)
+            && !key(&hit.word).starts_with(&k)
+        {
+            hits.push(hit);
+            guess = true;
+        }
         self.extend(&mut hits, rest, limit);
         if hits.is_empty() {
-            let hits = self.near(&k, limit.min(8));
-            return Suggestions { guess: !hits.is_empty(), hits };
+            let n = limit.min(8);
+            let candidates = self.near(&k).into_iter().map(|(_, id)| id).take(n * 3).collect();
+            self.extend(&mut hits, candidates, n);
+            guess = !hits.is_empty();
         }
-        Suggestions { hits, guess: false }
+        Suggestions { hits, guess }
     }
 
     /// Summaries for known headwords, such as saved ones. Words that this
@@ -159,7 +177,7 @@ impl Pack {
         ids.into_iter().map(|(.., id)| id).collect()
     }
 
-    /// Other headwords that differ only in capitals, accents or punctuation,
+    /// Commonly confused pairs and words differing only in case, accents or punctuation,
     /// such as *Polish* on the page for *polish*. Mere forms are left out.
     pub fn lookalikes(&self, id: u32) -> Vec<String> {
         const WORTH_LISTING: i32 = 15;
@@ -167,6 +185,19 @@ impl Pack {
         let mut ids: Vec<u32> = self.ids(&key(record.display())).filter(|&i| i != id && !self.is_alias(i)).collect();
         ids.retain(|&i| self.score(i) >= WORTH_LISTING);
         ids.sort_by_key(|&i| Reverse(self.score(i)));
+        // These pairs are worth comparing directly. They are never synonyms
+        // and never displace an exact search result.
+        const CONFUSED: [(&str, &str); 9] = [
+            ("affect", "effect"), ("imply", "infer"), ("principal", "principle"),
+            ("complement", "compliment"), ("stationary", "stationery"), ("discreet", "discrete"),
+            ("elicit", "illicit"), ("farther", "further"), ("lie", "lay"),
+        ];
+        for (a, b) in CONFUSED {
+            let other = if record.display() == a { b } else if record.display() == b { a } else { continue };
+            if let Some(other) = self.spelled(other) && !ids.contains(&other) {
+                ids.insert(0, other);
+            }
+        }
         ids.iter().take(4).filter_map(|&i| Some(self.record(i)?.display().to_owned())).collect()
     }
 
@@ -199,20 +230,35 @@ impl Pack {
     }
 
     fn score(&self, id: u32) -> i32 {
-        let rank = self.ranks()[id as usize];
+        Self::rank_score(self.ranks()[id as usize])
+    }
+
+    fn rank_score(rank: u8) -> i32 {
         i32::from(rank & !ALIAS) - if rank & ALIAS != 0 { FORM_PENALTY } else { 0 }
     }
 
     /// The `n` best ids, most common first, without sorting the whole range.
-    fn top(&self, ids: impl Iterator<Item = u32>, score: impl Fn(u32) -> i32, n: usize) -> Vec<u32> {
-        let mut buckets: Vec<Vec<u32>> = vec![Vec::new(); 256];
+    fn top(ids: impl Iterator<Item = u32>, skip: Option<u32>, score: impl Fn(u32) -> i32, n: usize) -> Vec<u32> {
+        // For broad prefixes many ranks fill their quota. Allocate each
+        // occupied bucket once, bounded even for very large result limits.
+        let reserve = n.min(ids.size_hint().0).min(128);
+        let mut buckets: [Vec<u32>; 256] = std::array::from_fn(|_| Vec::new());
         for id in ids {
+            if Some(id) == skip { continue; }
             let bucket = &mut buckets[(score(id) + 100) as usize];
             if bucket.len() < n {
+                if bucket.capacity() == 0 { bucket.reserve_exact(reserve); }
                 bucket.push(id);
             }
         }
-        buckets.into_iter().rev().flatten().take(n).collect()
+        let mut out = Vec::with_capacity(reserve);
+        for bucket in buckets.iter().rev() {
+            out.extend_from_slice(&bucket[..bucket.len().min(n - out.len())]);
+            if out.len() == n {
+                break;
+            }
+        }
+        out
     }
 
     fn matching(&self, pattern: &str, listed: Option<u32>, hits: &mut Vec<Hit>, limit: usize) {
@@ -223,16 +269,18 @@ impl Pack {
         const PARTS: u32 = 32;
         let Some(glob) = Glob::new(pattern) else { return };
         let part = |n: usize| (u64::from(self.len()) * n as u64 / u64::from(PARTS)) as u32;
-        let search = |floor: i32| {
-            let found = share(PARTS as usize, |n| self.walk(&glob, floor, part(n)..part(n + 1)));
-            found.into_iter().flatten().filter(|&id| Some(id) != listed).collect::<Vec<u32>>()
+        let run = |floor: i32| {
+            share(PARTS as usize, |n| self.walk(&glob, floor, part(n)..part(n + 1), listed, limit * 2))
         };
-        // Enough common words leave no room for rarer ones.
-        let mut ids = search(COMMON);
-        if ids.len() < limit * 2 {
-            ids = search(LOWEST);
+        // Enough common words leave no room for rarer ones. Each worker keeps
+        // only its best `limit * 2` ids, so a broad pattern stays bounded.
+        let mut found = run(COMMON);
+        let common: usize = found.iter().fold(0, |sum, w| sum.saturating_add(w.count));
+        if common < limit * 2 {
+            found = run(LOWEST);
         }
-        self.extend(hits, self.top(ids.into_iter(), |id| self.score(id), limit * 2), limit);
+        let ids = wildcard::merge(found, limit * 2, |id| self.score(id));
+        self.extend(hits, ids, limit);
     }
 
     /// The ids in `part` that match and score at least `floor`, in order.
@@ -240,7 +288,16 @@ impl Pack {
     /// This is `Map::search`, except that it passes over the branches of the key
     /// index without a word that scores enough. Ids are in key order, so a
     /// branch holds the ids from its own first one up to that of the next.
-    fn walk(&self, glob: &Glob, floor: i32, part: Range<u32>) -> Vec<u32> {
+    /// Only the best `n` ids are kept, with the count of all matches for the
+    /// first pass's choice between common and rare words.
+    fn walk(
+        &self,
+        glob: &Glob,
+        floor: i32,
+        part: Range<u32>,
+        skip: Option<u32>,
+        n: usize,
+    ) -> wildcard::Found {
         struct Branch {
             node: usize,
             value: u64,
@@ -251,7 +308,7 @@ impl Pack {
         let wanted = |id: &u32| self.score(*id) >= floor;
         let wanted_from = |id: u32| (id..part.end).find(wanted).unwrap_or(u32::MAX);
         let mut next = wanted_from(part.start);
-        let mut ids = Vec::new();
+        let mut best = wildcard::Best::new(n);
         let mut branches = vec![Branch { node: keys.root().addr(), value: 0, end: self.len(), state: glob.start() }];
         while let Some(Branch { node, value, mut end, state }) = branches.pop() {
             let first = unpack(value).start;
@@ -264,7 +321,15 @@ impl Pack {
             let node = keys.node(node);
             if node.is_final() && glob.is_match(&state) {
                 let found = unpack(value + node.final_output().value());
-                ids.extend(found.filter(|id| part.contains(id)).filter(wanted));
+                for id in found.filter(|id| part.contains(id)) {
+                    if Some(id) == skip {
+                        continue;
+                    }
+                    let score = self.score(id);
+                    if score >= floor {
+                        best.push(id, score);
+                    }
+                }
             }
             // Last to first, so that the first is on top.
             for i in (0..node.len()).rev() {
@@ -277,11 +342,11 @@ impl Pack {
                 end = unpack(value).start;
             }
         }
-        ids
+        best.finish()
     }
 
     /// Close spellings: "definately" finds *definitely*.
-    fn near(&self, k: &str, limit: usize) -> Vec<Hit> {
+    fn near(&self, k: &str) -> Vec<(i32, u32)> {
         let max = match k.len() {
             0..=2 => return Vec::new(),
             3..=5 => 1,
@@ -290,19 +355,55 @@ impl Pack {
             _ => return Vec::new(),
         };
         let typo = Typo::new(k, max);
-        let mut found: Vec<(i32, u32)> = Vec::new();
-        let mut stream = self.keys().search_with_state(&typo).into_stream();
-        while let Some((candidate, value, state)) = stream.next() {
-            let Some(distance) = typo.distance(&state) else { continue };
-            // First letters are rarely wrong, and common words are likelier meant.
-            let same_start = candidate.first() == k.as_bytes().first();
-            let cost = i32::from(distance) * 45 + if same_start { 0 } else { 25 };
-            found.extend(unpack(value).map(|id| (self.score(id) - cost, id)));
+        struct Branch {
+            node: usize,
+            value: u64,
+            state: TypoState,
+            same_start: bool,
+        }
+        let keys = self.keys().as_fst();
+        let root = keys.root().addr();
+        let mut branches = Vec::with_capacity(64);
+        branches.push(Branch { node: root, value: 0, state: typo.start(), same_start: false });
+        let first_byte = k.as_bytes()[0];
+        let mut found: Vec<(i32, u32)> = Vec::with_capacity(64);
+        // Track just the distance state and the first-byte match for each
+        // live branch. We can score a final node without rebuilding its key.
+        while let Some(Branch { node, value, state, same_start }) = branches.pop() {
+            let node = keys.node(node);
+            if node.is_final()
+                && let Some(distance) = typo.distance(&state)
+            {
+                // First letters are rarely wrong, and common words are likelier meant.
+                let cost = i32::from(distance) * 45 + if same_start { 0 } else { 25 };
+                let ids = unpack(value + node.final_output().value());
+                found.extend(ids.map(|id| (self.score(id) - cost, id)));
+            }
+            // Last to first, so the first is on top.
+            for i in (0..node.len()).rev() {
+                let step = node.transition(i);
+                let state = typo.accept(&state, step.inp);
+                if typo.can_match(&state) {
+                    branches.push(Branch {
+                        node: step.addr,
+                        value: value + step.out.value(),
+                        state,
+                        same_start: same_start || (node.addr() == root && step.inp == first_byte),
+                    });
+                }
+            }
+        }
+        // Check a narrow spelling change against a real, reasonably common
+        // headword. No phonetic index and no second full edit-distance walk.
+        if let Some(spelling) = respell(k)
+            && let Some(id) = self.spelled(&spelling)
+            && !self.is_alias(id) && self.score(id) >= 15
+        {
+            found.retain(|&(_, candidate)| candidate != id);
+            found.push((self.score(id) - 15, id));
         }
         found.sort_by_key(|&(score, id)| (Reverse(score), id));
-        let mut hits = Vec::new();
-        self.extend(&mut hits, found.into_iter().map(|(_, id)| id).take(limit * 3).collect(), limit);
-        hits
+        found
     }
 
     /// Adds hits up to `limit`, leaving out forms of words already listed.
@@ -341,6 +442,23 @@ impl Pack {
         let ipa = if first && !form { pronunciation(record.json()) } else { None };
         Hit { word: record.display().into(), pos: pos.into(), gloss: gloss.into(), form, ipa }
     }
+}
+
+fn respell(k: &str) -> Option<String> {
+    if k == "alot of" || k == "alott" {
+        return Some("a lot".into());
+    }
+    if k.len() < 6 || !k.bytes().all(|c| c.is_ascii_lowercase()) {
+        return None;
+    }
+    if let Some(rest) = k.strip_prefix("nem") {
+        let ending = rest.strip_suffix("ik").map_or_else(|| rest.to_owned(), |s| format!("{s}ic"));
+        return Some(format!("mnem{ending}"));
+    }
+    if let Some(rest) = k.strip_prefix("syc") {
+        return Some(format!("psych{rest}"));
+    }
+    k.strip_prefix('f').map(|rest| format!("ph{rest}"))
 }
 
 /// Read just the pronunciation while we already have the record. This saves

@@ -38,5 +38,13 @@ obtain "$sources/words.jsonl" "$WORDS_SHA256" words
 obtain "$sources/oewn/oewn-2025.xml.gz" "$OEWN_SHA256" oewn
 obtain "$sources/wordfreq/large_en.msgpack.gz" "$WORDFREQ_SHA256" wordfreq
 
-cargo run --profile builder -p dictio-builder -- build "$sources" "$EDITION" build/en.dictio "$@"
+verify=no
+if [ "${1:-}" = --verify ]; then verify=yes; shift; fi
+pack=$(mktemp build/en.dictio.XXXXXX)
+trap 'rm -f "$pack"' EXIT
+cargo run --locked --profile builder -p dictio-builder -- build "$sources" "$EDITION" "$pack" "$@"
+if [ "$verify" = yes ]; then
+  echo "$PACK_SHA256  $pack" | shasum -a 256 -c - >/dev/null
+fi
+mv "$pack" build/en.dictio
 shasum -a 256 build/en.dictio

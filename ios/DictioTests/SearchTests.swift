@@ -196,4 +196,67 @@ struct SearchTests {
         #expect(await search.perform(obsolete) == nil)
         #expect(await gate.count == 0)
     }
+
+    @Test func hasDisplayedTracksWhetherAnAnswerIsVisible() async throws {
+        #expect(!search.hasDisplayed)
+        let first = try await begin("run")
+        #expect(!search.hasDisplayed)
+        #expect(await first.finish("run") == nil)
+        #expect(search.hasDisplayed)
+
+        let second = try await begin("runt")
+        #expect(search.hasDisplayed)
+        #expect(await second.finish() == nil)
+        #expect(search.hasDisplayed)
+        checkAnswer("runt")
+
+        let third = try await begin("calm")
+        search.query = "   "
+        #expect(!search.hasDisplayed)
+        #expect(await third.finish("calm") == nil)
+        #expect(!search.hasDisplayed)
+    }
+
+    @Test func longPastesAreSearchedButNotBuffered() async throws {
+        let paste = String(repeating: "word ", count: 1_000) + "end"
+        let first = try await begin(paste)
+        #expect(await first.finish("word") == nil)
+        checkAnswer(paste, "word")
+        let second = try await begin("run")
+        #expect(await second.finish("run") == nil)
+        search.query = paste
+        let request = try #require(search.request)
+        #expect(search.needsLookup(for: request))
+        checkAnswer("run", "run")
+    }
+
+    @Test func fieldEditsReusePrefixesAndRejectLateSubmissions() async throws {
+        var opened: [String] = []
+        func edit(_ text: String) { search.edit(text) { opened.append($0) } }
+        edit("ru")
+        let first = try await gate.next()
+        first.reply.resume(returning: Suggestions(hits: [Hit(word: "run", pos: "verb", gloss: "", form: false)], guess: false))
+        await search.job?.value
+        edit("runt")
+        let later = try await gate.next()
+        let pending = search.job
+        #expect(search.submit() == nil)
+        edit("ru")
+        checkAnswer("ru", "run")
+        #expect(search.job == nil)
+        later.reply.resume(returning: Suggestions(hits: [], guess: false))
+        await pending?.value
+        #expect(opened.isEmpty)
+        #expect(search.submit() == "run")
+        edit("")
+        edit("ru")
+        #expect(!search.hasDisplayed)
+        let again = try await gate.next()
+        let cancelled = search.job
+        #expect(search.submit() == nil)
+        search.pause()
+        again.reply.resume(returning: Suggestions(hits: [Hit(word: "run", pos: "", gloss: "", form: false)], guess: false))
+        await cancelled?.value
+        #expect(opened.isEmpty && !search.hasDisplayed)
+    }
 }

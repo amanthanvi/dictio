@@ -22,6 +22,14 @@ struct DictioApp: App {
                 }
                 // The marker is the only colour, so controls are drawn in ink.
                 .tint(.primary)
+                .alert("Library", isPresented: Binding(
+                    get: { library.storageIssue != nil },
+                    set: { if !$0 { library.storageIssue = nil } }
+                )) {
+                    Button("OK", role: .cancel) { library.storageIssue = nil }
+                } message: {
+                    Text(library.storageIssue ?? "")
+                }
         }
     }
 }

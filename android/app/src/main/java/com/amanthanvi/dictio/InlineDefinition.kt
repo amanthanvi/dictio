@@ -37,6 +37,10 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+private val CardShape = RoundedCornerShape(14.dp)
+private val ForwardIconModifier = Modifier.size(20.dp)
+private val GlossPadding = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
+
 /** Only the location and headword need to survive navigation and rotation. */
 internal data class InlineDefinition(
     val source: String, val offset: Int, val word: String, val collapsed: Boolean = false,
@@ -78,7 +82,7 @@ internal fun DefinitionText(
     val bring = remember { BringIntoViewRequester() }
     Column(
         Modifier.fillMaxWidth().bringIntoViewRequester(bring)
-            .background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(14.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainer, CardShape)
             .semantics { liveRegion = LiveRegionMode.Polite },
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -90,7 +94,7 @@ internal fun DefinitionText(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Headword(hit.word, 21.sp, hitSaved, Modifier.weight(1f, fill = false).clearAndSetSemantics {})
-                Icon(Icons.Forward, null, Modifier.size(20.dp))
+                Icon(Icons.Forward, null, ForwardIconModifier)
             }
             IconButton(
                 {
@@ -106,8 +110,9 @@ internal fun DefinitionText(
             }
         }
         if (!current.collapsed) {
+            if (" of " in hit.pos) Text(hit.pos, GlossPadding, style = MaterialTheme.typography.bodySmall)
             Text(
-                hit.gloss, Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                hit.gloss, GlossPadding,
                 style = MaterialTheme.typography.bodyMedium,
             )
         }

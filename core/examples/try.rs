@@ -30,11 +30,11 @@ fn main() {
         }
     }
     if words.is_empty() {
-        time(&pack);
+        time(&pack, &file, len);
     }
 }
 
-fn time(pack: &Pack) {
+fn time(pack: &Pack, file: &File, len: usize) {
     let sample = ["ephemeral", "take off", "run", "accommodation", "serendipity", "quick", "the", "beautiful"];
     let report = |name: &str, mut f: Box<dyn FnMut() + '_>, n: usize| {
         let mut t: Vec<f64> = (0..n)
@@ -45,16 +45,29 @@ fn time(pack: &Pack) {
             })
             .collect();
         t.sort_by(f64::total_cmp);
-        println!("{name:<28} median {:6.2} ms   p95 {:6.2} ms   worst {:6.2} ms", t[n / 2], t[n * 95 / 100], t[n - 1]);
+        println!("{name:<28} n={n:3}  median {:7.3} ms   p95 {:7.3} ms   worst {:7.3} ms",
+                 t[(n-1) / 2], t[(n * 95 - 1) / 100], t[n - 1]);
     };
+    // Empty engine caches on every iteration. The operating system's file
+    // cache can be warm. These are engine times, not app launch measurements.
+    report("new pack + first prefix", Box::new(|| {
+        let cold = Pack::open(file, 0, len).unwrap();
+        assert!(!cold.suggest("seren", 40).hits.is_empty());
+    }), 60);
+    pack.suggest("seren", 40);
+    report("repeat same prefix", Box::new(|| { pack.suggest("seren", 40); }), 200);
     let typed: Vec<&str> = sample.iter().flat_map(|w| (1..=w.len()).map(move |i| &w[..i])).collect();
     let mut i = 0;
-    report("a keystroke", Box::new(|| { i += 1; pack.suggest(typed[i % typed.len()], 20); }), typed.len() * 5);
+    report("typing prefixes", Box::new(|| { i += 1; pack.suggest(typed[i % typed.len()], 40); }), typed.len() * 10);
     let mut i = 0;
     report("open an entry", Box::new(|| { i += 1; pack.page(sample[i % sample.len()], false); }), 200);
     let typos = ["definately", "acommodate", "seperate", "neccessary", "wierdnesss", "occurence", "embarass"];
     let mut i = 0;
     report("a misspelt word", Box::new(|| { i += 1; pack.suggest(typos[i % typos.len()], 20); }), 70);
+    let guesses = ["nemonik", "fonetic", "sycology", "acommodatoin", "alot of", "restaraunt"];
+    report("spelling recovery", Box::new(|| { i += 1; pack.suggest(guesses[i % guesses.len()], 40); }), 120);
+    let broad = ["*", "**", "*a*", "*e*", "?????", "*ing", "*tion", "?*?"];
+    report("broad wildcards", Box::new(|| { i += 1; pack.suggest(broad[i % broad.len()], 40); }), 80);
     let globs = ["c?t", "?????z", "b*k*r", "un*able"];
     let mut i = 0;
     report("a pattern", Box::new(|| { i += 1; pack.suggest(globs[i % globs.len()], 40); }), 40);

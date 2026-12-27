@@ -41,7 +41,7 @@ class Lexicon(context: Context) {
 
     /** Summaries for known headwords, without those missing from this edition. */
     fun rows(words: List<String>): List<Hit> =
-        decode<List<Hit>>(rows(pack, words.joinToString("\n").encodeToByteArray())) ?: emptyList()
+        decode<List<Hit>>(rows(pack, words.filterNot { '\n' in it || '\r' in it }.joinToString("\n").encodeToByteArray())) ?: emptyList()
 
     private inline fun <reified T> decode(bytes: ByteArray?): T? =
         bytes?.let { json.decodeFromString<T>(it.decodeToString()) }
@@ -65,11 +65,11 @@ class Lexicon(context: Context) {
 @Serializable
 data class Edition(val edition: String = "", val headwords: Int = 0, val forms: Int = 0)
 
-/** [guess] means the hits are near spellings, because nothing starts with the query. */
+/** [guess] means the leading answer is a suggested correction. */
 @Serializable
 data class Suggestions(val hits: List<Hit> = emptyList(), val guess: Boolean = false)
 
-/** [form] means only a form of another word, as [gloss] explains. */
+/** [form] means the entry opens a base. Resolved forms have the relationship in [pos]. */
 @Serializable
 data class Hit(val word: String, val pos: String = "", val gloss: String = "", val form: Boolean = false, val ipa: String? = null)
 
@@ -130,9 +130,7 @@ data class Sense(
     val sub: List<Sense> = emptyList(),
     /** Starts folded away under "more meanings". */
     val more: Boolean = false,
-) {
-    val folded: Int get() = if (more) 1 else sub.sumOf { it.folded }
-}
+)
 
 @Serializable
 data class Related(

@@ -37,6 +37,21 @@ final class DictioUITests: XCTestCase {
         XCTAssertTrue(app.buttons.containing(NSPredicate(format: "label BEGINSWITH 'serendipity'")).firstMatch.waitForExistence(timeout: 10))
     }
 
+    func testKeyboardShortcutsSaveAndReturnToTyping() {
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 20))
+        app.typeText("serenity\n")
+        XCTAssertTrue(app.buttons["Highlight and save"].waitForExistence(timeout: 5))
+        // Switch XCTest from software typing to hardware events with a
+        // modifier alone. Each shortcut below must work on its first press.
+        app.typeKey(.command, modifierFlags: [])
+        app.typeKey("s", modifierFlags: .command)
+        XCTAssertTrue(app.buttons["Remove highlight"].waitForExistence(timeout: 5))
+        app.typeKey("f", modifierFlags: .command)
+        XCTAssertTrue(app.searchFields.firstMatch.waitForExistence(timeout: 5))
+        app.typeText("went")
+        XCTAssertTrue(app.buttons["Highlight and save went"].waitForExistence(timeout: 5))
+    }
+
     func testAboutLinksToPrivacyAndSupport() {
         let about = app.buttons["About Dictio"]
         XCTAssertTrue(about.waitForExistence(timeout: 10))
@@ -78,7 +93,11 @@ final class DictioUITests: XCTestCase {
         let saved = app.buttons.containing(NSPredicate(format: "label BEGINSWITH 'serene'")).firstMatch
         XCTAssertTrue(saved.waitForExistence(timeout: 5))
         app.buttons["Recent"].tap()
-        app.buttons.containing(NSPredicate(format: "label CONTAINS '*ology'")).firstMatch.tap()
+        app.searchFields.firstMatch.tap()
+        app.typeText("zzzzqqqq")
+        let pattern = app.buttons.containing(NSPredicate(format: "label CONTAINS '*ology'")).firstMatch
+        XCTAssertTrue(pattern.waitForExistence(timeout: 5))
+        pattern.tap()
         XCTAssertTrue(app.buttons["Highlight and save technology"].waitForExistence(timeout: 5))
     }
 
@@ -97,6 +116,51 @@ final class DictioUITests: XCTestCase {
         XCTAssertEqual(app.searchFields.firstMatch.value as? String, "serenity")
         undo.tap()
         XCTAssertTrue(action.waitForExistence(timeout: 5))
+    }
+
+    func testUndoRestoresRemovedWordWithoutOpeningIt() {
+        let field = app.searchFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.tap()
+        app.typeText("chrysalis")
+        let highlight = app.buttons["Highlight and save chrysalis"]
+        XCTAssertTrue(highlight.waitForExistence(timeout: 5))
+        highlight.tap()
+        app.buttons["Clear text"].tap()
+        app.buttons["Saved"].tap()
+        let row = app.buttons.containing(NSPredicate(format: "label BEGINSWITH 'chrysalis'")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        row.swipeLeft()
+        let remove = app.buttons["Remove"]
+        if remove.waitForExistence(timeout: 1) { remove.tap() }
+        let undo = app.buttons["Undo"]
+        XCTAssertTrue(undo.waitForExistence(timeout: 3))
+        undo.tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        app.buttons["Recent"].tap()
+        XCTAssertFalse(app.buttons["Clear recent words"].exists)
+    }
+
+    func testLargeTextFormAnswerAndSavedMenu() {
+        app.terminate()
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityExtraExtraExtraLarge"]
+        app.launch()
+        let field = app.searchFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.tap()
+        app.typeText("went")
+        let answer = app.buttons.containing(NSPredicate(format: "label CONTAINS 'simple past of go' AND label CONTAINS 'move or travel'")).firstMatch
+        XCTAssertTrue(answer.waitForExistence(timeout: 5))
+        XCTAssertTrue(answer.isHittable)
+        let highlight = app.buttons["Highlight and save went"]
+        XCTAssertTrue(highlight.isHittable)
+        highlight.tap()
+        app.buttons["Clear text"].tap()
+        app.buttons["Saved"].tap()
+        let options = app.buttons["Import or export saved words"]
+        XCTAssertTrue(options.waitForExistence(timeout: 5))
+        options.tap()
+        XCTAssertTrue(app.buttons["Export saved words"].waitForExistence(timeout: 5))
     }
 
     func testInlineLookupFoldsAndSurvivesOpeningTheWord() {
@@ -152,6 +216,18 @@ final class DictioUITests: XCTestCase {
                 XCTAssertLessThanOrEqual(match.frame.maxY, field.minY, word)
             }
         }
+    }
+
+    func testRelatedWordOpensAndReturnsToTheSameDefinition() throws {
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 20))
+        app.typeText("serene\n")
+        let related = app.buttons["Similar: calm"].firstMatch
+        XCTAssertTrue(related.waitForExistence(timeout: 5))
+        related.tap()
+        XCTAssertTrue(app.scrollViews.staticTexts["calm"].firstMatch.waitForExistence(timeout: 5))
+        app.navigationBars.buttons["Back"].firstMatch.tap()
+        XCTAssertTrue(related.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Calm, peaceful, unruffled."].firstMatch.isHittable)
     }
 
     func testAccessibilityAudit() throws {

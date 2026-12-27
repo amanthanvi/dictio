@@ -1,0 +1,645 @@
+package com.amanthanvi.dictio
+
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileNotFoundException
+import java.io.FileOutputStream
+import java.io.IOException
+import java.nio.channels.FileChannel
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.NoSuchFileException
+import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
+import java.util.zip.CRC32
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.intOrNull
+
+internal const val LIBRARY_SCHEMA_VERSION = 2
+internal const val MAX_LIBRARY_FILE_BYTES = 32 * 1024 * 1024
+
+internal data class RecentSnapshot(
+    val words: List<String> = emptyList(),
+    val paused: Boolean = false,
+)
+
+internal enum class RecoverySource {
+    LastKnownGood,
+    LegacyBackup,
+}
+
+internal sealed interface StoreLoadResult<out T> {
+    data object Absent : StoreLoadResult<Nothing>
+    data class Loaded<T>(
+        val value: T,
+        val migratedFromLegacy: Boolean,
+        val needsBackupSeed: Boolean,
+    ) : StoreLoadResult<T>
+    data class Recovered<T>(
+        val value: T,
+        val source: RecoverySource,
+        val primaryWasCorrupt: Boolean,
+    ) : StoreLoadResult<T>
+    data object Corrupted : StoreLoadResult<Nothing>
+    data class IoError<T>(val fallbackValue: T? = null) : StoreLoadResult<T>
+}
+
+internal interface LibraryStore {
+    val writeKeyPrefix: String
+    fun loadSaved(): StoreLoadResult<List<String>>
+    fun loadRecent(): StoreLoadResult<RecentSnapshot>
+    @Throws(IOException::class)
+    fun writeSaved(words: List<String>)
+    @Throws(IOException::class)
+    fun writeRecent(snapshot: RecentSnapshot)
+    fun quarantineSavedPrimary(): Boolean
+    fun quarantineRecentPrimary(): Boolean
+}
+
+internal data class DecodedStore<T>(
+    val value: T,
+    val migratedFromLegacy: Boolean,
+)
+
+internal object LibraryCodec {
+    private val jsonWriter = Json { encodeDefaults = true }
+    private val savedV2Keys = setOf("version", "words", "crc32")
+    private val recentV1Keys = setOf("words", "paused")
+    private val recentV2Keys = setOf("version", "words", "paused", "crc32")
+
+    @Serializable
+    private data class SavedEnvelope(
+        val version: Int = LIBRARY_SCHEMA_VERSION,
+        val words: List<String>,
+        val crc32: String,
+    )
+
+    @Serializable
+    private data class RecentEnvelope(
+        val version: Int = LIBRARY_SCHEMA_VERSION,
+        val words: List<String>,
+        val paused: Boolean,
+        val crc32: String,
+    )
+
+    fun encodeSaved(words: List<String>): ByteArray {
+        val clean = distinctPreservingOrder(words)
+        val envelope = SavedEnvelope(
+            version = LIBRARY_SCHEMA_VERSION,
+            words = clean,
+            crc32 = savedCrc32(LIBRARY_SCHEMA_VERSION, clean),
+        )
+        return jsonWriter.encodeToString(envelope).encodeToByteArray()
+    }
+
+    fun decodeSaved(bytes: ByteArray): DecodedStore<List<String>>? {
+        val text = decodeUtf8Strict(bytes) ?: return null
+        if (text.isBlank()) return null
+        val element = runCatching { Json.parseToJsonElement(text) }.getOrNull() ?: return null
+        return when (element) {
+            is JsonArray -> {
+                val words = decodeStringList(element) ?: return null
+                DecodedStore(distinctPreservingOrder(words), migratedFromLegacy = true)
+            }
+            is JsonObject -> {
+                if (!element.keys.all { it in savedV2Keys }) return null
+                val version = (element["version"] as? JsonPrimitive)
+                    ?.takeIf { !it.isString }?.intOrNull ?: return null
+                if (version != LIBRARY_SCHEMA_VERSION) return null
+                val rawWords = (element["words"] as? JsonArray)?.let(::decodeStringList) ?: return null
+                val crcElement = element["crc32"]
+                if (crcElement != null) {
+                    val expected = (crcElement as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
+                    if (expected != savedCrc32(version, rawWords)) return null
+                }
+                DecodedStore(distinctPreservingOrder(rawWords), migratedFromLegacy = false)
+            }
+            else -> null
+        }
+    }
+
+    fun encodeRecent(snapshot: RecentSnapshot, limit: Int = Library.RECENT_LIMIT): ByteArray {
+        val clean = distinctPreservingOrder(snapshot.words).take(limit)
+        val envelope = RecentEnvelope(
+            version = LIBRARY_SCHEMA_VERSION,
+            words = clean,
+            paused = snapshot.paused,
+            crc32 = recentCrc32(LIBRARY_SCHEMA_VERSION, clean, snapshot.paused),
+        )
+        return jsonWriter.encodeToString(envelope).encodeToByteArray()
+    }
+
+    fun decodeRecent(bytes: ByteArray, limit: Int = Library.RECENT_LIMIT): DecodedStore<RecentSnapshot>? {
+        val text = decodeUtf8Strict(bytes) ?: return null
+        if (text.isBlank()) return null
+        val element = runCatching { Json.parseToJsonElement(text) }.getOrNull() ?: return null
+        if (element !is JsonObject) return null
+
+        val versionElement = element["version"]
+        if (versionElement == null) {
+            if (!element.keys.all { it in recentV1Keys }) return null
+            val words = when (val w = element["words"]) {
+                null -> emptyList()
+                is JsonArray -> decodeStringList(w) ?: return null
+                else -> return null
+            }
+            val paused = when (val p = element["paused"]) {
+                null -> false
+                is JsonPrimitive -> if (p.isString) return null else p.booleanOrNull ?: return null
+                else -> return null
+            }
+            return DecodedStore(
+                RecentSnapshot(distinctPreservingOrder(words).take(limit), paused),
+                migratedFromLegacy = true,
+            )
+        }
+
+        if (!element.keys.all { it in recentV2Keys }) return null
+        val version = (versionElement as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull ?: return null
+        if (version != LIBRARY_SCHEMA_VERSION) return null
+        val rawWords = (element["words"] as? JsonArray)?.let(::decodeStringList) ?: return null
+        val paused = (element["paused"] as? JsonPrimitive)
+            ?.takeIf { !it.isString }?.booleanOrNull ?: return null
+        val crcElement = element["crc32"]
+        if (crcElement != null) {
+            val expected = (crcElement as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
+            if (expected != recentCrc32(version, rawWords, paused)) return null
+        }
+        return DecodedStore(
+            RecentSnapshot(distinctPreservingOrder(rawWords).take(limit), paused),
+            migratedFromLegacy = false,
+        )
+    }
+
+    private fun decodeUtf8Strict(bytes: ByteArray): String? =
+        try {
+            bytes.decodeToString(throwOnInvalidSequence = true)
+        } catch (_: CharacterCodingException) {
+            null
+        }
+
+    private fun decodeStringList(array: JsonArray): List<String>? {
+        val result = ArrayList<String>(array.size)
+        for (item in array) {
+            val primitive = item as? JsonPrimitive ?: return null
+            if (!primitive.isString) return null
+            result += primitive.content
+        }
+        return result
+    }
+
+    private fun distinctPreservingOrder(words: List<String>): List<String> {
+        if (words.size <= 1) return words
+        val seen = HashSet<String>(words.size * 2)
+        val out = ArrayList<String>(words.size)
+        for (word in words) {
+            if (seen.add(word)) out += word
+        }
+        return out
+    }
+
+    private fun savedCrc32(version: Int, words: List<String>): String {
+        val crc = CRC32()
+        updateLengthPrefixed(crc, "dictio:saved:v$version")
+        updateInt(crc, words.size)
+        for (word in words) updateLengthPrefixed(crc, word)
+        return crc.value.toString(16).padStart(8, '0')
+    }
+
+    private fun recentCrc32(version: Int, words: List<String>, paused: Boolean): String {
+        val crc = CRC32()
+        updateLengthPrefixed(crc, "dictio:recent:v$version")
+        crc.update(if (paused) 1 else 0)
+        updateInt(crc, words.size)
+        for (word in words) updateLengthPrefixed(crc, word)
+        return crc.value.toString(16).padStart(8, '0')
+    }
+
+    private fun updateInt(crc: CRC32, value: Int) {
+        crc.update((value ushr 24) and 0xFF)
+        crc.update((value ushr 16) and 0xFF)
+        crc.update((value ushr 8) and 0xFF)
+        crc.update(value and 0xFF)
+    }
+
+    private fun updateLengthPrefixed(crc: CRC32, value: String) {
+        val bytes = value.toByteArray(Charsets.UTF_8)
+        updateInt(crc, bytes.size)
+        crc.update(bytes)
+    }
+}
+
+/**
+ * Durable local file store for `saved.json` and `recent.json`.
+ *
+ * Writes go to a sibling temporary file, fsync its file descriptor, atomically replace the target,
+ * fsync the directory on a best-effort basis, and refresh an independent `.good` backup.
+ * Legacy v1 files and interrupted Android `AtomicFile` `.bak`/`.new` artifacts are handled cleanly.
+ */
+internal class FileLibraryStore(private val folder: File) : LibraryStore {
+    override val writeKeyPrefix: String =
+        runCatching { folder.canonicalPath }.getOrElse { folder.absolutePath }
+
+    private val savedPrimary = File(folder, SAVED_FILE_NAME)
+    private val recentPrimary = File(folder, RECENT_FILE_NAME)
+
+    override fun loadSaved(): StoreLoadResult<List<String>> =
+        loadStore(savedPrimary, LibraryCodec::decodeSaved, LibraryCodec::encodeSaved)
+
+    override fun loadRecent(): StoreLoadResult<RecentSnapshot> =
+        loadStore(recentPrimary, LibraryCodec::decodeRecent, LibraryCodec::encodeRecent)
+
+    override fun writeSaved(words: List<String>) {
+        writeStore(savedPrimary, LibraryCodec.encodeSaved(words))
+    }
+
+    override fun writeRecent(snapshot: RecentSnapshot) {
+        writeStore(recentPrimary, LibraryCodec.encodeRecent(snapshot))
+    }
+
+    override fun quarantineSavedPrimary(): Boolean = quarantinePrimary(savedPrimary)
+
+    override fun quarantineRecentPrimary(): Boolean = quarantinePrimary(recentPrimary)
+
+    private fun goodFile(primary: File) = File(folder, "${primary.name}.good")
+    private fun legacyBackupFile(primary: File) = File(folder, "${primary.name}.bak")
+    private fun legacyNewFile(primary: File) = File(folder, "${primary.name}.new")
+    private fun corruptFile(primary: File) = File(folder, "${primary.name}.corrupt")
+
+    private sealed interface ReadOutcome {
+        data object Absent : ReadOutcome
+        data class Bytes(val data: ByteArray) : ReadOutcome
+        data object TooLarge : ReadOutcome
+        data object IoError : ReadOutcome
+    }
+
+    private sealed interface BackupLookup<out T> {
+        data object None : BackupLookup<Nothing>
+        data class Valid<T>(val value: T, val source: RecoverySource) : BackupLookup<T>
+        data object Corrupted : BackupLookup<Nothing>
+        data object IoError : BackupLookup<Nothing>
+    }
+
+    private fun <T> loadStore(
+        primary: File,
+        decode: (ByteArray) -> DecodedStore<T>?,
+        encode: (T) -> ByteArray,
+    ): StoreLoadResult<T> {
+        if (folder.exists() && !folder.isDirectory) {
+            return StoreLoadResult.IoError()
+        }
+        cleanupInterruptedTemps(primary)
+
+        return when (val primaryRead = readBytesBounded(primary)) {
+            is ReadOutcome.Bytes -> {
+                val decoded = decode(primaryRead.data)
+                if (decoded != null) {
+                    val good = goodFile(primary)
+                    val needsBackupSeed = !good.isFile
+                    if (!needsBackupSeed && !decoded.migratedFromLegacy) {
+                        ignoreErrors { legacyBackupFile(primary).delete() }
+                    }
+                    StoreLoadResult.Loaded(
+                        value = decoded.value,
+                        migratedFromLegacy = decoded.migratedFromLegacy,
+                        needsBackupSeed = needsBackupSeed,
+                    )
+                } else {
+                    recoverCorruptedPrimary(primary, decode, encode)
+                }
+            }
+            ReadOutcome.TooLarge -> recoverCorruptedPrimary(primary, decode, encode)
+            ReadOutcome.Absent -> {
+                when (val backup = readBackup(primary, decode)) {
+                    BackupLookup.None -> StoreLoadResult.Absent
+                    is BackupLookup.Valid -> {
+                        restorePrimaryFromBackup(primary, backup.value, backup.source, encode)
+                        StoreLoadResult.Recovered(
+                            value = backup.value,
+                            source = backup.source,
+                            primaryWasCorrupt = false,
+                        )
+                    }
+                    BackupLookup.Corrupted -> StoreLoadResult.Corrupted
+                    BackupLookup.IoError -> StoreLoadResult.IoError()
+                }
+            }
+            ReadOutcome.IoError -> {
+                val fallback = (readBackup(primary, decode) as? BackupLookup.Valid)?.value
+                StoreLoadResult.IoError(fallbackValue = fallback)
+            }
+        }
+    }
+
+    private fun <T> recoverCorruptedPrimary(
+        primary: File,
+        decode: (ByteArray) -> DecodedStore<T>?,
+        encode: (T) -> ByteArray,
+    ): StoreLoadResult<T> {
+        val backup = readBackup(primary, decode)
+        if (backup is BackupLookup.Valid) {
+            if (quarantinePrimary(primary)) {
+                restorePrimaryFromBackup(primary, backup.value, backup.source, encode)
+            }
+            return StoreLoadResult.Recovered(
+                value = backup.value,
+                source = backup.source,
+                primaryWasCorrupt = true,
+            )
+        }
+        return StoreLoadResult.Corrupted
+    }
+
+    private fun <T> restorePrimaryFromBackup(
+        primary: File,
+        value: T,
+        source: RecoverySource,
+        encode: (T) -> ByteArray,
+    ) {
+        ignoreErrors {
+            val encoded = encode(value)
+            writeAtomically(primary, encoded)
+            ignoreErrors { writeAtomically(goodFile(primary), encoded) }
+            if (source == RecoverySource.LegacyBackup) {
+                ignoreErrors { legacyBackupFile(primary).delete() }
+            }
+        }
+    }
+
+    private fun <T> readBackup(
+        primary: File,
+        decode: (ByteArray) -> DecodedStore<T>?,
+    ): BackupLookup<T> {
+        val candidates = listOf(
+            goodFile(primary) to RecoverySource.LastKnownGood,
+            legacyBackupFile(primary) to RecoverySource.LegacyBackup,
+        )
+        var sawCorrupt = false
+        var sawIoError = false
+        for ((file, source) in candidates) {
+            when (val read = readBytesBounded(file)) {
+                ReadOutcome.Absent -> Unit
+                ReadOutcome.TooLarge -> sawCorrupt = true
+                ReadOutcome.IoError -> sawIoError = true
+                is ReadOutcome.Bytes -> {
+                    val decoded = decode(read.data)
+                    if (decoded != null) {
+                        return BackupLookup.Valid(decoded.value, source)
+                    }
+                    sawCorrupt = true
+                }
+            }
+        }
+        return when {
+            sawCorrupt -> BackupLookup.Corrupted
+            sawIoError -> BackupLookup.IoError
+            else -> BackupLookup.None
+        }
+    }
+
+    private fun writeStore(primary: File, bytes: ByteArray) {
+        writeAtomically(primary, bytes)
+        // Update the independent last-known-good mirror after primary is durably in place.
+        ignoreErrors { writeAtomically(goodFile(primary), bytes) }
+        ignoreErrors {
+            val legacyBak = legacyBackupFile(primary)
+            if (legacyBak.exists()) legacyBak.delete()
+        }
+    }
+
+    private fun quarantinePrimary(primary: File): Boolean {
+        if (!primary.isFile) return false
+        val target = corruptFile(primary)
+        return try {
+            moveAtomically(primary, target)
+            syncDirectoryBestEffort(folder)
+            true
+        } catch (_: IOException) {
+            false
+        } catch (_: SecurityException) {
+            false
+        }
+    }
+
+    private fun cleanupInterruptedTemps(primary: File) {
+        if (!folder.isDirectory) return
+        val tempPrefix = "${primary.name}.tmp."
+        ignoreErrors {
+            val legacyNew = legacyNewFile(primary)
+            if (legacyNew.isFile) legacyNew.delete()
+            folder.listFiles()?.forEach { child ->
+                if (child.isFile && child.name.startsWith(tempPrefix)) {
+                    child.delete()
+                }
+            }
+        }
+    }
+
+    private fun readBytesBounded(file: File): ReadOutcome {
+        val path = file.toPath()
+        try {
+            if (Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) {
+                return ReadOutcome.IoError
+            }
+            Files.newInputStream(path).use { input ->
+                val out = ByteArrayOutputStream()
+                val buffer = ByteArray(8 * 1024)
+                var total = 0
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    total += read
+                    if (total > MAX_LIBRARY_FILE_BYTES) return ReadOutcome.TooLarge
+                    out.write(buffer, 0, read)
+                }
+                return ReadOutcome.Bytes(out.toByteArray())
+            }
+        } catch (_: NoSuchFileException) {
+            return if (Files.isSymbolicLink(path)) ReadOutcome.IoError else ReadOutcome.Absent
+        } catch (_: FileNotFoundException) {
+            return if (Files.isSymbolicLink(path)) ReadOutcome.IoError else ReadOutcome.Absent
+        } catch (_: IOException) {
+            return ReadOutcome.IoError
+        } catch (_: SecurityException) {
+            return ReadOutcome.IoError
+        }
+    }
+
+    companion object {
+        const val SAVED_FILE_NAME = "saved.json"
+        const val RECENT_FILE_NAME = "recent.json"
+
+        private val tempSequence = AtomicLong(0L)
+
+        @Throws(IOException::class)
+        internal fun writeAtomically(target: File, bytes: ByteArray) {
+            if (bytes.size > MAX_LIBRARY_FILE_BYTES) throw IOException("Library size limit exceeded")
+            val dir = target.parentFile ?: throw IOException("Missing storage directory")
+            if (!dir.exists() && !dir.mkdirs() && !dir.exists()) {
+                throw IOException("Could not create storage directory")
+            }
+            if (!dir.isDirectory) {
+                throw IOException("Storage path is not a directory")
+            }
+            if (target.exists() && target.isDirectory) {
+                throw IOException("Storage target is a directory")
+            }
+            val tmp = File(dir, "${target.name}.tmp.${tempSequence.incrementAndGet()}")
+            try {
+                FileOutputStream(tmp).use { out ->
+                    out.write(bytes)
+                    out.flush()
+                    out.fd.sync()
+                }
+                moveAtomically(tmp, target)
+                syncDirectoryBestEffort(dir)
+            } catch (t: Throwable) {
+                ignoreErrors { if (tmp.exists()) tmp.delete() }
+                if (t is IOException) throw t
+                throw IOException("Atomic storage write failed", t)
+            }
+        }
+
+        private inline fun ignoreErrors(block: () -> Unit) {
+            try {
+                block()
+            } catch (_: Throwable) {
+                // Best-effort secondary cleanup or mirror update.
+            }
+        }
+
+        @Throws(IOException::class)
+        private fun moveAtomically(source: File, target: File) {
+            val src = source.toPath()
+            val dst = target.toPath()
+            try {
+                Files.move(src, dst, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(src, dst, StandardCopyOption.REPLACE_EXISTING)
+            }
+        }
+
+        private fun syncDirectoryBestEffort(dir: File) {
+            try {
+                FileChannel.open(dir.toPath(), StandardOpenOption.READ).use { channel ->
+                    channel.force(true)
+                }
+            } catch (_: IOException) {
+                // Directory fsync is unsupported on some filesystems and sandboxes.
+            } catch (_: UnsupportedOperationException) {
+                // Ignore when the provider does not support directory channels.
+            }
+        }
+    }
+}
+
+/**
+ * Serialized single-threaded write coordinator with per-file coalescing and FIFO flush barrier.
+ * Guarantees that older snapshots never overwrite newer snapshots and waiters always resolve.
+ */
+internal object LibraryWriteQueue {
+    private class PendingWrite(
+        val instanceId: Long,
+        val generation: Long,
+        val perform: () -> Unit,
+        val onSuccess: () -> Unit,
+        val onFailure: (IOException) -> Unit,
+        val waiters: MutableList<CompletableFuture<Boolean>>,
+    )
+
+    private val instanceIds = AtomicLong(0L)
+    private val executor = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "dictio-library")
+    }
+    private val lock = Any()
+    private val pending = mutableMapOf<String, PendingWrite>()
+
+    fun nextInstanceId(): Long = instanceIds.incrementAndGet()
+
+    fun enqueue(
+        key: String,
+        instanceId: Long,
+        generation: Long,
+        perform: () -> Unit,
+        onSuccess: () -> Unit,
+        onFailure: (IOException) -> Unit,
+        waiter: CompletableFuture<Boolean>? = null,
+    ) {
+        val waiters = mutableListOf<CompletableFuture<Boolean>>()
+        if (waiter != null) waiters += waiter
+        val next = PendingWrite(instanceId, generation, perform, onSuccess, onFailure, waiters)
+        synchronized(lock) {
+            val existing = pending[key]
+            if (existing != null) {
+                if (instanceId == existing.instanceId && generation < existing.generation) {
+                    waiter?.complete(false)
+                    return
+                }
+                next.waiters.addAll(0, existing.waiters)
+                pending[key] = next
+                return
+            }
+            pending[key] = next
+            executor.execute { drainOne(key) }
+        }
+    }
+
+    private fun drainOne(key: String) {
+        val task = synchronized(lock) { pending.remove(key) } ?: return
+        try {
+            task.perform()
+            task.onSuccess()
+            for (waiter in task.waiters) waiter.complete(true)
+        } catch (e: IOException) {
+            val forwarded = synchronized(lock) {
+                val newer = pending[key]
+                if (newer != null) {
+                    newer.waiters.addAll(0, task.waiters)
+                    true
+                } else {
+                    false
+                }
+            }
+            task.onFailure(e)
+            if (!forwarded) {
+                for (waiter in task.waiters) waiter.complete(false)
+            }
+        } catch (t: Throwable) {
+            val failure = IOException("Storage write failed", t)
+            val forwarded = synchronized(lock) {
+                val newer = pending[key]
+                if (newer != null) {
+                    newer.waiters.addAll(0, task.waiters)
+                    true
+                } else {
+                    false
+                }
+            }
+            task.onFailure(failure)
+            if (!forwarded) {
+                for (waiter in task.waiters) waiter.complete(false)
+            }
+        }
+    }
+
+    fun flush() {
+        try {
+            executor.submit {}.get()
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        } catch (_: ExecutionException) {
+            // The barrier task has no body and cannot throw.
+        }
+    }
+}

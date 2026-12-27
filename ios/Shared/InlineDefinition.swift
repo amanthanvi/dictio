@@ -1,9 +1,11 @@
+import Observation
 import SwiftUI
 
 /// Stable identity for one gloss or example in an entry, so an occurrence
 /// belongs to its sentence even when identical text appears elsewhere.
 struct ProseID: Hashable {
-    let sense: String
+    /// Pre-order sense index within the entry's `EntryPlan`.
+    let sense: Int
     /// `-1` for the meaning itself; `0...` for its examples.
     let example: Int
 }
@@ -16,45 +18,161 @@ struct InlineDefinition: Equatable {
     var collapsed = false
 }
 
+/// Per-sentence observation target so opening, switching, collapsing, or
+/// dismissing a preview only updates the affected sentence.
+@MainActor @Observable
+final class ProseSlot {
+    /// Tracked separately so collapsing or expanding a tray does not touch `WordText`.
+    var selectedIndex: Int?
+    var item: InlineDefinition?
+
+    init(item: InlineDefinition? = nil) {
+        self.selectedIndex = item?.index
+        self.item = item
+    }
+}
+
+/// Owns the single inline preview for one entry page without invalidating
+/// `EntryView` or unrelated rows in its `LazyVStack`.
+@MainActor @Observable
+final class PreviewStore {
+    struct Reveal: Equatable {
+        let id: ProseID
+        let token: Int
+    }
+
+    @ObservationIgnored private(set) var current: InlineDefinition?
+    @ObservationIgnored private var slots: [ProseID: WeakSlot] = [:]
+    @ObservationIgnored private var nextToken = 0
+    /// Updated only when a preview is shown or expanded from collapsed.
+    private(set) var reveal: Reveal?
+
+    private struct WeakSlot {
+        weak var value: ProseSlot?
+    }
+
+    func slot(for id: ProseID) -> ProseSlot {
+        if let existing = slots[id]?.value {
+            return existing
+        }
+        if slots.count > 64 {
+            slots = slots.filter { $0.value.value != nil }
+        }
+        let created = ProseSlot(item: current?.source == id ? current : nil)
+        slots[id] = WeakSlot(value: created)
+        return created
+    }
+
+    func show(_ next: InlineDefinition) {
+        let previous = current
+        current = next
+        if let previousID = previous?.source, previousID != next.source {
+            if let oldSlot = slots[previousID]?.value {
+                oldSlot.selectedIndex = nil
+                oldSlot.item = nil
+            }
+        }
+        if let newSlot = slots[next.source]?.value {
+            if newSlot.selectedIndex != next.index {
+                newSlot.selectedIndex = next.index
+            }
+            newSlot.item = next
+        }
+        if !next.collapsed {
+            bumpReveal(for: next.source)
+        }
+    }
+
+    func toggleCollapse() {
+        guard var item = current else { return }
+        item.collapsed.toggle()
+        current = item
+        slots[item.source]?.value?.item = item
+        if !item.collapsed {
+            bumpReveal(for: item.source)
+        }
+    }
+
+    func clear() {
+        guard let previousID = current?.source else { return }
+        current = nil
+        if let oldSlot = slots[previousID]?.value {
+            oldSlot.selectedIndex = nil
+            oldSlot.item = nil
+        }
+    }
+
+    func clearIfOwned(by senseIDs: Set<Int>) {
+        guard let current, senseIDs.contains(current.source.sense) else { return }
+        clear()
+    }
+
+    private func bumpReveal(for id: ProseID) {
+        nextToken &+= 1
+        reveal = Reveal(id: id, token: nextToken)
+    }
+}
+
 struct DefinitionText: View, Equatable {
     let id: ProseID
-    let pageWord: String
     let label: String
     let text: String
     let example: Bool
-    /// Only non-nil for the single sentence that owns the open preview.
-    let activePreview: InlineDefinition?
+    let slot: ProseSlot
+    let preview: PreviewStore
     let onTap: (_ source: ProseID, _ text: String, _ start: Bool, _ index: Int) -> Void
-    let onToggleCollapse: () -> Void
-    let onDismiss: () -> Void
     let onOpen: (String) -> Void
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.id == rhs.id
-            && lhs.pageWord == rhs.pageWord
             && lhs.label == rhs.label
             && lhs.text == rhs.text
             && lhs.example == rhs.example
-            && lhs.activePreview == rhs.activePreview
+            && lhs.slot === rhs.slot
+            && lhs.preview === rhs.preview
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            WordText(label: label, text: text, faint: example, selected: activePreview?.index) { word, start, index in
-                onTap(id, word, start, index)
-            }
-            .font(example ? .callout : .body)
-            .italic(example)
-            .fixedSize(horizontal: false, vertical: true)
-            if let activePreview {
-                InlineTray(
-                    item: activePreview,
-                    onOpen: { onOpen(activePreview.hit.word) },
-                    onToggleCollapse: onToggleCollapse,
-                    onDismiss: onDismiss
-                )
-                .id(id)
-            }
+            WordLine(id: id, label: label, text: text, example: example, slot: slot, onTap: onTap)
+            InlineTraySlot(id: id, slot: slot, preview: preview, onOpen: onOpen)
+        }
+    }
+}
+
+private struct WordLine: View {
+    let id: ProseID
+    let label: String
+    let text: String
+    let example: Bool
+    let slot: ProseSlot
+    let onTap: (_ source: ProseID, _ text: String, _ start: Bool, _ index: Int) -> Void
+
+    var body: some View {
+        WordText(label: label, text: text, faint: example, selected: slot.selectedIndex) { word, start, index in
+            onTap(id, word, start, index)
+        }
+        .font(example ? .callout : .body)
+        .italic(example)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+private struct InlineTraySlot: View {
+    let id: ProseID
+    let slot: ProseSlot
+    let preview: PreviewStore
+    let onOpen: (String) -> Void
+
+    var body: some View {
+        if let activePreview = slot.item {
+            InlineTray(
+                item: activePreview,
+                onOpen: { onOpen(activePreview.hit.word) },
+                onToggleCollapse: { preview.toggleCollapse() },
+                onDismiss: { preview.clear() }
+            )
+            .id(id)
         }
     }
 }
@@ -90,6 +208,9 @@ private struct InlineTray: View {
                 .accessibilityAction(named: "Dismiss definition", onDismiss)
             }
             if !item.collapsed {
+                if hit.pos.contains(" of ") {
+                    Text(hit.pos).font(.footnote).foregroundStyle(Color.quiet)
+                }
                 Text(hit.gloss)
                     .font(.callout)
                     .fixedSize(horizontal: false, vertical: true)

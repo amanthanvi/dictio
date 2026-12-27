@@ -71,7 +71,7 @@ impl Record {
     pub fn display(&self) -> &str {
         std::str::from_utf8(&self.bytes[..self.display_end]).unwrap_or_default()
     }
-    /// Parts of speech and the first meaning, separated by a tab.
+    /// Leading part of speech or form relation and the first meaning, separated by a tab.
     pub fn preview(&self) -> &str {
         std::str::from_utf8(&self.bytes[self.display_end + 1..self.preview_end]).unwrap_or_default()
     }
