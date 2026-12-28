@@ -16,9 +16,15 @@ impl From<Option<String>> for DictioBytes {
         match text {
             Some(t) => {
                 let b = Box::leak(t.into_bytes().into_boxed_slice());
-                DictioBytes { ptr: b.as_mut_ptr(), len: b.len() }
+                DictioBytes {
+                    ptr: b.as_mut_ptr(),
+                    len: b.len(),
+                }
             }
-            None => DictioBytes { ptr: std::ptr::null_mut(), len: 0 },
+            None => DictioBytes {
+                ptr: std::ptr::null_mut(),
+                len: 0,
+            },
         }
     }
 }
@@ -52,16 +58,28 @@ unsafe fn text<'a>(ptr: *const u8, len: usize) -> &'a str {
 /// # Safety
 /// `pack` must come from `dictio_open`. The text must be readable.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn dictio_suggest(pack: *const Pack, ptr: *const u8, len: usize, limit: usize) -> DictioBytes {
+pub unsafe extern "C" fn dictio_suggest(
+    pack: *const Pack,
+    ptr: *const u8,
+    len: usize,
+    limit: usize,
+) -> DictioBytes {
     // SAFETY: promised by the caller.
     let (pack, query) = unsafe { (&*pack, text(ptr, len)) };
-    serde_json::to_string(&pack.suggest(query, limit)).ok().into()
+    serde_json::to_string(&pack.suggest(query, limit))
+        .ok()
+        .into()
 }
 
 /// # Safety
 /// As for `dictio_suggest`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn dictio_page(pack: *const Pack, ptr: *const u8, len: usize, stay: bool) -> DictioBytes {
+pub unsafe extern "C" fn dictio_page(
+    pack: *const Pack,
+    ptr: *const u8,
+    len: usize,
+    stay: bool,
+) -> DictioBytes {
     // SAFETY: promised by the caller.
     let (pack, word) = unsafe { (&*pack, text(ptr, len)) };
     pack.page(word, stay).into()
@@ -70,7 +88,12 @@ pub unsafe extern "C" fn dictio_page(pack: *const Pack, ptr: *const u8, len: usi
 /// # Safety
 /// As for `dictio_suggest`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn dictio_resolve(pack: *const Pack, ptr: *const u8, len: usize, maybe_start: bool) -> DictioBytes {
+pub unsafe extern "C" fn dictio_resolve(
+    pack: *const Pack,
+    ptr: *const u8,
+    len: usize,
+    maybe_start: bool,
+) -> DictioBytes {
     // SAFETY: promised by the caller.
     let (pack, selection) = unsafe { (&*pack, text(ptr, len)) };
     pack.resolve(selection, maybe_start).into()

@@ -390,12 +390,24 @@ impl FlagKind {
 
     fn note(self) -> &'static str {
         match self {
-            FlagKind::CircularGloss => "expected false positives on transparent derivatives and compounds",
-            FlagKind::IncompleteHeading => "flags dangling headings, trailing colons, or ultra-short openings",
-            FlagKind::JustRedirectVariant => "flags non-alias entries opening with variant/form/synonym/clipping pointers",
-            FlagKind::OverlyTechnicalOrLong => "flags verbose (>180ch/>32w) or specialist-labeled openings on general words",
-            FlagKind::InappropriateOpening => "flags vulgar/offensive/minor/obsolete openings where neutral senses may fit better",
-            FlagKind::DuplicateOrGlossIssue => "flags duplicate glosses/POS/targets and raw wiki/formatting artifacts",
+            FlagKind::CircularGloss => {
+                "expected false positives on transparent derivatives and compounds"
+            }
+            FlagKind::IncompleteHeading => {
+                "flags dangling headings, trailing colons, or ultra-short openings"
+            }
+            FlagKind::JustRedirectVariant => {
+                "flags non-alias entries opening with variant/form/synonym/clipping pointers"
+            }
+            FlagKind::OverlyTechnicalOrLong => {
+                "flags verbose (>180ch/>32w) or specialist-labeled openings on general words"
+            }
+            FlagKind::InappropriateOpening => {
+                "flags vulgar/offensive/minor/obsolete openings where neutral senses may fit better"
+            }
+            FlagKind::DuplicateOrGlossIssue => {
+                "flags duplicate glosses/POS/targets and raw wiki/formatting artifacts"
+            }
             FlagKind::LabelIssue => "flags malformed, duplicated, or noisy grammar labels",
         }
     }
@@ -802,7 +814,12 @@ fn run() -> Result<ExitCode, Failure> {
             if pos.len() > 1 {
                 return Err("sample accepts only one pack path".into());
             }
-            cmd_sample(Path::new(pack_path), &opts.data_dir, count, opts.out.as_deref())?;
+            cmd_sample(
+                Path::new(pack_path),
+                &opts.data_dir,
+                count,
+                opts.out.as_deref(),
+            )?;
             Ok(ExitCode::SUCCESS)
         }
         "inspect" => {
@@ -904,12 +921,21 @@ fn parse_sample_args(args: &[String]) -> Result<(Vec<String>, CommonOpts, usize)
 }
 
 fn open_pack(path: &Path) -> Result<(Pack, PackMetaSummary), Failure> {
-    let file = File::open(path).map_err(|e| format!("cannot open {}: {e}", sanitize(&path.display().to_string(), 200)))?;
+    let file = File::open(path).map_err(|e| {
+        format!(
+            "cannot open {}: {e}",
+            sanitize(&path.display().to_string(), 200)
+        )
+    })?;
     let file_bytes = file.metadata()?.len();
     let pack = Pack::open(&file, 0, file_bytes as usize)?;
     let meta_raw = pack.meta().to_owned();
     let meta_val: Value = serde_json::from_str(&meta_raw).unwrap_or(Value::Null);
-    let edition = meta_val.get("edition").and_then(Value::as_str).unwrap_or("unknown").to_owned();
+    let edition = meta_val
+        .get("edition")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown")
+        .to_owned();
     let forms = pack.ranks().iter().filter(|&&r| r & ALIAS != 0).count();
     let total_records = pack.len();
     let headwords = total_records as usize - forms;
@@ -1002,7 +1028,8 @@ fn load_queries(data_dir: &Path) -> Result<Vec<QuerySpec>, Failure> {
     if !path.exists() {
         return Ok(Vec::new());
     }
-    let text = fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let text =
+        fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let mut out = Vec::new();
     for line in text.lines() {
         let line = line.trim_end_matches('\r');
@@ -1026,13 +1053,23 @@ fn load_queries(data_dir: &Path) -> Result<Vec<QuerySpec>, Failure> {
         let category = cols.get(2).copied().unwrap_or("general").trim().to_owned();
         let expect_top = split_pipe(cols.get(3).copied().unwrap_or(""));
         let avoid_top = split_pipe(cols.get(4).copied().unwrap_or(""));
-        out.push(QuerySpec { kind, query, category, expect_top, avoid_top });
+        out.push(QuerySpec {
+            kind,
+            query,
+            category,
+            expect_top,
+            avoid_top,
+        });
     }
     Ok(out)
 }
 
 fn split_pipe(raw: &str) -> Vec<String> {
-    raw.split('|').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect()
+    raw.split('|')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 fn split_expect_groups(raw: &str) -> Vec<Vec<String>> {
@@ -1048,7 +1085,11 @@ fn sanitize(text: &str, max_chars: usize) -> String {
     let mut count = 0usize;
     let mut truncated = false;
     for c in text.chars() {
-        let mapped = if c.is_control() || c.is_whitespace() { ' ' } else { c };
+        let mapped = if c.is_control() || c.is_whitespace() {
+            ' '
+        } else {
+            c
+        };
         if mapped == ' ' {
             if !prev_space {
                 if count >= max_chars {
@@ -1078,7 +1119,11 @@ fn sanitize(text: &str, max_chars: usize) -> String {
     out
 }
 
-fn classify_preview<'a>(preview: &'a str, is_alias: bool, stats: &mut PreviewStats) -> (&'a str, &'a str, bool) {
+fn classify_preview<'a>(
+    preview: &'a str,
+    is_alias: bool,
+    stats: &mut PreviewStats,
+) -> (&'a str, &'a str, bool) {
     stats.total += 1;
     let tabs = preview.bytes().filter(|&b| b == b'\t').count();
     let (left, right) = preview.split_once('\t').unwrap_or(("", preview));
@@ -1125,7 +1170,9 @@ fn has_sensitive_label(label: &str) -> bool {
     let lower = label.to_lowercase();
     lower.split(',').any(|tok| {
         let t = tok.trim();
-        SENSITIVE_LABELS.iter().any(|&s| t == s || t.split_whitespace().any(|w| w == s))
+        SENSITIVE_LABELS
+            .iter()
+            .any(|&s| t == s || t.split_whitespace().any(|w| w == s))
     })
 }
 
@@ -1133,7 +1180,9 @@ fn has_minor_label(label: &str) -> bool {
     let lower = label.to_lowercase();
     lower.split(',').any(|tok| {
         let t = tok.trim();
-        MINOR_LABELS.iter().any(|&m| t == m || t.split_whitespace().any(|w| w == m))
+        MINOR_LABELS
+            .iter()
+            .any(|&m| t == m || t.split_whitespace().any(|w| w == m))
     })
 }
 
@@ -1150,7 +1199,13 @@ fn find_technical_label(label: &str) -> Option<&'static str> {
 
 fn effective_opening_sense(entry: &Entry) -> (String, String, String, bool, Vec<String>) {
     let Some(part) = entry.words.first().and_then(|h| h.parts.first()) else {
-        return (String::new(), String::new(), String::new(), false, Vec::new());
+        return (
+            String::new(),
+            String::new(),
+            String::new(),
+            false,
+            Vec::new(),
+        );
     };
     let pos = part.pos.clone();
     let Some(first) = part.senses.first() else {
@@ -1159,10 +1214,20 @@ fn effective_opening_sense(entry: &Entry) -> (String, String, String, bool, Vec<
     if is_heading_gloss(&first.gloss)
         && let Some(sub) = first.sub.first()
     {
-        let label = if sub.label.is_empty() { first.label.clone() } else { sub.label.clone() };
+        let label = if sub.label.is_empty() {
+            first.label.clone()
+        } else {
+            sub.label.clone()
+        };
         return (pos, label, sub.gloss.clone(), true, sub.examples.clone());
     }
-    (pos, first.label.clone(), first.gloss.clone(), is_heading_gloss(&first.gloss), first.examples.clone())
+    (
+        pos,
+        first.label.clone(),
+        first.gloss.clone(),
+        is_heading_gloss(&first.gloss),
+        first.examples.clone(),
+    )
 }
 
 fn collect_shown_labels(entry: &Entry) -> BTreeSet<String> {
@@ -1200,7 +1265,10 @@ fn resolve_alias_base(pack: &Pack, start_to: &str) -> (String, String) {
                 let (_, _, gloss, _, _) = effective_opening_sense(&entry);
                 return (current, gloss);
             }
-            let (_, right) = rec.preview().split_once('\t').unwrap_or(("", rec.preview()));
+            let (_, right) = rec
+                .preview()
+                .split_once('\t')
+                .unwrap_or(("", rec.preview()));
             return (current, right.to_owned());
         }
         let Ok(entry) = serde_json::from_str::<Entry>(rec.json()) else {
@@ -1309,7 +1377,10 @@ fn check_expectations(item: &EvalItem, snap: &OpeningSnapshot) -> Option<Failure
                 } else {
                     snap.pos.clone()
                 };
-                reasons.push(format!("opening POS/kind got {got:?}, expected one of {:?}", item.expect_pos));
+                reasons.push(format!(
+                    "opening POS/kind got {got:?}, expected one of {:?}",
+                    item.expect_pos
+                ));
             }
         }
 
@@ -1335,13 +1406,20 @@ fn check_expectations(item: &EvalItem, snap: &OpeningSnapshot) -> Option<Failure
                 }
             });
             if !matches {
-                reasons.push(format!("opening missing expected keyword [{}]", group.join("|")));
+                reasons.push(format!(
+                    "opening missing expected keyword [{}]",
+                    group.join("|")
+                ));
             }
         }
 
         let label_lower = snap.label.to_lowercase();
         let opening_lower = if snap.is_alias {
-            format!("{} {} {}", snap.redirect_to, snap.redirect_rel, snap.preview_right).to_lowercase()
+            format!(
+                "{} {} {}",
+                snap.redirect_to, snap.redirect_rel, snap.preview_right
+            )
+            .to_lowercase()
         } else {
             format!("{} {}", snap.gloss, snap.preview_right).to_lowercase()
         };
@@ -1350,7 +1428,10 @@ fn check_expectations(item: &EvalItem, snap: &OpeningSnapshot) -> Option<Failure
             if let Some(lbl) = term.strip_prefix("label:") {
                 let lbl_l = lbl.to_lowercase();
                 if label_lower.split(',').any(|t| t.trim().contains(&lbl_l)) {
-                    reasons.push(format!("opening has forbidden label {lbl:?} (label={:?})", snap.label));
+                    reasons.push(format!(
+                        "opening has forbidden label {lbl:?} (label={:?})",
+                        snap.label
+                    ));
                 }
             } else if opening_lower.contains(&term.to_lowercase()) {
                 reasons.push(format!("opening matched forbidden term {term:?}"));
@@ -1362,7 +1443,11 @@ fn check_expectations(item: &EvalItem, snap: &OpeningSnapshot) -> Option<Failure
         return None;
     }
     let opening_gloss = if snap.is_alias {
-        format!("-> {} ({})", snap.redirect_to, sanitize(&snap.redirect_rel, 90))
+        format!(
+            "-> {} ({})",
+            snap.redirect_to,
+            sanitize(&snap.redirect_rel, 90)
+        )
     } else {
         sanitize(&snap.gloss, 140)
     };
@@ -1372,19 +1457,38 @@ fn check_expectations(item: &EvalItem, snap: &OpeningSnapshot) -> Option<Failure
         category: item.category.clone(),
         rank: snap.rank,
         reasons,
-        opening_pos: if snap.is_alias { "@alias".to_owned() } else { snap.pos.clone() },
+        opening_pos: if snap.is_alias {
+            "@alias".to_owned()
+        } else {
+            snap.pos.clone()
+        },
         opening_label: sanitize(&snap.label, 80),
         opening_gloss,
-        preview: sanitize(&format!("{} | {}", snap.preview_left, snap.preview_right), 140),
+        preview: sanitize(
+            &format!("{} | {}", snap.preview_left, snap.preview_right),
+            140,
+        ),
     })
 }
 
-fn check_flags(item: &EvalItem, snap: &OpeningSnapshot, rec: &Record, entry: &Entry) -> Vec<FlagHit> {
+fn check_flags(
+    item: &EvalItem,
+    snap: &OpeningSnapshot,
+    rec: &Record,
+    entry: &Entry,
+) -> Vec<FlagHit> {
     let mut flags = Vec::new();
     let opening_display = if snap.is_alias {
-        sanitize(&format!("-> {} ({})", snap.redirect_to, snap.redirect_rel), 120)
+        sanitize(
+            &format!("-> {} ({})", snap.redirect_to, snap.redirect_rel),
+            120,
+        )
     } else {
-        let lbl = if snap.label.is_empty() { String::new() } else { format!("({}) ", snap.label) };
+        let lbl = if snap.label.is_empty() {
+            String::new()
+        } else {
+            format!("({}) ", snap.label)
+        };
         sanitize(&format!("[{}] {lbl}{}", snap.pos, snap.gloss), 120)
     };
     let mut push = |kind: FlagKind, detail: String| {
@@ -1412,7 +1516,14 @@ fn check_flags(item: &EvalItem, snap: &OpeningSnapshot, rec: &Record, entry: &En
         }
 
         // 2. Incomplete heading heuristic
-        if let Some(reason) = detect_incomplete_heading(&item.word, &pos, gloss_trimmed, preview_gloss, opened_heading, entry) {
+        if let Some(reason) = detect_incomplete_heading(
+            &item.word,
+            &pos,
+            gloss_trimmed,
+            preview_gloss,
+            opened_heading,
+            entry,
+        ) {
             push(FlagKind::IncompleteHeading, reason);
         }
 
@@ -1422,7 +1533,10 @@ fn check_flags(item: &EvalItem, snap: &OpeningSnapshot, rec: &Record, entry: &En
         }
 
         // 4. Overly technical or long opening
-        let char_len = gloss_trimmed.chars().count().max(preview_gloss.chars().count());
+        let char_len = gloss_trimmed
+            .chars()
+            .count()
+            .max(preview_gloss.chars().count());
         let word_len = gloss_trimmed.split_whitespace().count();
         if char_len > LONG_OPENING_CHARS || word_len > LONG_OPENING_WORDS {
             push(
@@ -1436,17 +1550,30 @@ fn check_flags(item: &EvalItem, snap: &OpeningSnapshot, rec: &Record, entry: &En
         {
             push(
                 FlagKind::OverlyTechnicalOrLong,
-                format!("specialist opening label ({tech}) on {} word", item.category),
+                format!(
+                    "specialist opening label ({tech}) on {} word",
+                    item.category
+                ),
             );
         }
 
         // 5. Inappropriate or minor opening
-        let has_everyday_alt = entry.words.iter().flat_map(|h| &h.parts).flat_map(|p| &p.senses).any(|s| {
-            !s.gloss.trim().is_empty()
-                && !has_sensitive_label(&s.label)
-                && !has_minor_label(&s.label)
-                && detect_redirect_opening(&pos, &s.gloss.to_lowercase(), &s.gloss.to_lowercase()).is_none()
-        });
+        let has_everyday_alt = entry
+            .words
+            .iter()
+            .flat_map(|h| &h.parts)
+            .flat_map(|p| &p.senses)
+            .any(|s| {
+                !s.gloss.trim().is_empty()
+                    && !has_sensitive_label(&s.label)
+                    && !has_minor_label(&s.label)
+                    && detect_redirect_opening(
+                        &pos,
+                        &s.gloss.to_lowercase(),
+                        &s.gloss.to_lowercase(),
+                    )
+                    .is_none()
+            });
         if has_sensitive_label(&label) && (item.category != "sensitive" || has_everyday_alt) {
             push(
                 FlagKind::InappropriateOpening,
@@ -1460,7 +1587,10 @@ fn check_flags(item: &EvalItem, snap: &OpeningSnapshot, rec: &Record, entry: &En
                     format!("explicit/grim term ({term}) in opening gloss or example"),
                 );
             } else if has_minor_label(&label)
-                && !matches!(item.category.as_str(), "historic" | "slang" | "sensitive" | "variant")
+                && !matches!(
+                    item.category.as_str(),
+                    "historic" | "slang" | "sensitive" | "variant"
+                )
                 && (has_everyday_alt || snap.rank >= 65 || item.source == SourceKind::Anchor)
             {
                 push(
@@ -1470,7 +1600,10 @@ fn check_flags(item: &EvalItem, snap: &OpeningSnapshot, rec: &Record, entry: &En
             }
         }
     } else if snap.redirect_to.is_empty() {
-        push(FlagKind::JustRedirectVariant, "alias entry has empty redirect target".to_owned());
+        push(
+            FlagKind::JustRedirectVariant,
+            "alias entry has empty redirect target".to_owned(),
+        );
     }
 
     // 6. Duplicate or gloss formatting issues (across whole entry)
@@ -1493,7 +1626,9 @@ fn is_grim_word(word: &str) -> bool {
 
 fn stem_word(word: &str) -> String {
     let w = word.to_lowercase();
-    for suffix in ["ation", "ment", "ness", "ing", "ies", "ed", "er", "est", "ly", "es", "s"] {
+    for suffix in [
+        "ation", "ment", "ness", "ing", "ies", "ed", "er", "est", "ly", "es", "s",
+    ] {
         if let Some(stem) = w.strip_suffix(suffix)
             && stem.len() >= 4
         {
@@ -1519,7 +1654,10 @@ fn detect_circular(word: &str, gloss: &str) -> Option<String> {
 
     // Exact self-reference in a short opening gloss.
     if g_words.len() <= 10 && g_words.iter().any(|&t| t == w_lower) {
-        return Some(format!("short opening ({} words) reuses headword {w_lower:?}", g_words.len()));
+        return Some(format!(
+            "short opening ({} words) reuses headword {w_lower:?}",
+            g_words.len()
+        ));
     }
 
     // Morphological derivative tautologies on short glosses.
@@ -1545,9 +1683,13 @@ fn detect_circular(word: &str, gloss: &str) -> Option<String> {
     ];
     if gloss.chars().count() <= 72
         && formulas.iter().any(|p| g_lower.starts_with(p))
-        && g_words.iter().any(|&t| t.len() >= 4 && (t == w_lower || t.starts_with(&stem) || w_lower.starts_with(t)))
+        && g_words.iter().any(|&t| {
+            t.len() >= 4 && (t == w_lower || t.starts_with(&stem) || w_lower.starts_with(t))
+        })
     {
-        return Some(format!("derivative/formulaic opening referencing stem {stem:?}"));
+        return Some(format!(
+            "derivative/formulaic opening referencing stem {stem:?}"
+        ));
     }
     None
 }
@@ -1562,10 +1704,14 @@ fn detect_incomplete_heading(
 ) -> Option<String> {
     let gl = gloss.to_lowercase();
     let pl = preview_gloss.to_lowercase();
-    if preview_gloss.ends_with(':') || preview_gloss.ends_with(';') || preview_gloss.ends_with(',') {
+    if preview_gloss.ends_with(':') || preview_gloss.ends_with(';') || preview_gloss.ends_with(',')
+    {
         return Some("preview ends with colon/semicolon/comma heading".to_owned());
     }
-    if HEADING_PREFIXES.iter().any(|p| preview_gloss.starts_with(p)) {
+    if HEADING_PREFIXES
+        .iter()
+        .any(|p| preview_gloss.starts_with(p))
+    {
         return Some("preview exposes umbrella/boilerplate heading text".to_owned());
     }
     if gloss.ends_with(':') || gloss.ends_with(';') || gloss.ends_with(',') {
@@ -1574,14 +1720,24 @@ fn detect_incomplete_heading(
     if HEADING_PREFIXES.iter().any(|p| gloss.starts_with(p)) {
         return Some("opening gloss starts with umbrella/boilerplate heading phrase".to_owned());
     }
-    if INCOMPLETE_ENDINGS.iter().any(|e| gl.ends_with(e) || pl.ends_with(e)) {
-        return Some("opening gloss ends with dangling intro connector (e.g. 'such as')".to_owned());
+    if INCOMPLETE_ENDINGS
+        .iter()
+        .any(|e| gl.ends_with(e) || pl.ends_with(e))
+    {
+        return Some(
+            "opening gloss ends with dangling intro connector (e.g. 'such as')".to_owned(),
+        );
     }
-    if !matches!(pos, "numeral" | "letter" | "symbol" | "punctuation mark" | "interjection")
-        && word.chars().count() >= 3
+    if !matches!(
+        pos,
+        "numeral" | "letter" | "symbol" | "punctuation mark" | "interjection"
+    ) && word.chars().count() >= 3
         && gloss.chars().filter(|c| !c.is_whitespace()).count() < 4
     {
-        return Some(format!("extremely short opening gloss ({} chars)", gloss.chars().count()));
+        return Some(format!(
+            "extremely short opening gloss ({} chars)",
+            gloss.chars().count()
+        ));
     }
     // Check for any dangling heading among shown senses.
     for h in &entry.words {
@@ -1593,10 +1749,16 @@ fn detect_incomplete_heading(
                     return Some(format!("empty shown sense under {}", p.pos));
                 }
                 if sg.ends_with(':') && s.sub.is_empty() {
-                    return Some(format!("dangling heading sense without subsenses under {}", p.pos));
+                    return Some(format!(
+                        "dangling heading sense without subsenses under {}",
+                        p.pos
+                    ));
                 }
                 if INCOMPLETE_ENDINGS.iter().any(|e| sgl.ends_with(e)) && s.sub.is_empty() {
-                    return Some(format!("dangling intro sense without subsenses under {}", p.pos));
+                    return Some(format!(
+                        "dangling intro sense without subsenses under {}",
+                        p.pos
+                    ));
                 }
             }
         }
@@ -1612,7 +1774,9 @@ fn has_explanatory_gloss_after_pointer(gloss_lower: &str) -> bool {
             return true;
         }
     }
-    gloss_lower.split_once("; ").is_some_and(|(_, rest)| rest.trim().len() >= 20)
+    gloss_lower
+        .split_once("; ")
+        .is_some_and(|(_, rest)| rest.trim().len() >= 20)
 }
 
 fn detect_redirect_opening(pos: &str, gloss_lower: &str, preview_lower: &str) -> Option<String> {
@@ -1626,7 +1790,10 @@ fn detect_redirect_opening(pos: &str, gloss_lower: &str, preview_lower: &str) ->
     }
     for &prefix in REDIRECT_OPENING_PREFIXES {
         if gloss_lower.starts_with(prefix) || preview_lower.starts_with(prefix) {
-            return Some(format!("non-alias opens with redirect/variant formula ({})", prefix.trim()));
+            return Some(format!(
+                "non-alias opens with redirect/variant formula ({})",
+                prefix.trim()
+            ));
         }
     }
     // Standard regional spelling patterns like "British, Canadian, ... standard spelling of ..."
@@ -1635,13 +1802,19 @@ fn detect_redirect_opening(pos: &str, gloss_lower: &str, preview_lower: &str) ->
     {
         return Some("non-alias opens with regional spelling pointer".to_owned());
     }
-    let is_abbrev_pos = matches!(pos, "abbreviation" | "initialism" | "acronym" | "contraction" | "symbol");
+    let is_abbrev_pos = matches!(
+        pos,
+        "abbreviation" | "initialism" | "acronym" | "contraction" | "symbol"
+    );
     if !is_abbrev_pos {
         for &prefix in CLIPPING_OPENING_PREFIXES {
             if gloss_lower.starts_with(prefix) || preview_lower.starts_with(prefix) {
                 // Only flag short bare pointers without an explanatory definition after them.
                 if gloss_lower.len() <= 90 && !gloss_lower.contains(';') {
-                    return Some(format!("non-abbreviation opens with bare pointer ({})", prefix.trim()));
+                    return Some(format!(
+                        "non-abbreviation opens with bare pointer ({})",
+                        prefix.trim()
+                    ));
                 }
             }
         }
@@ -1706,7 +1879,19 @@ fn detect_duplicate_or_gloss_issue(rec: &Record, entry: &Entry) -> Option<String
         }
     }
 
-    let artifacts = ["Wikipedia", "{{", "}}", "[[", "]]", "http://", "https://", "&nbsp;", "&amp;", "&lt;", "&gt;"];
+    let artifacts = [
+        "Wikipedia",
+        "{{",
+        "}}",
+        "[[",
+        "]]",
+        "http://",
+        "https://",
+        "&nbsp;",
+        "&amp;",
+        "&lt;",
+        "&gt;",
+    ];
     for h in &entry.words {
         let mut seen_pos = HashSet::new();
         for p in &h.parts {
@@ -1726,14 +1911,23 @@ fn detect_duplicate_or_gloss_issue(rec: &Record, entry: &Entry) -> Option<String
                         }
                     }
                     if g.contains('\t') || g.contains('\n') || g.contains("  ") {
-                        return Some(format!("whitespace/control artifact in shown {} gloss", p.pos));
+                        return Some(format!(
+                            "whitespace/control artifact in shown {} gloss",
+                            p.pos
+                        ));
                     }
                     if g.starts_with([')', ',', ';']) || has_unbalanced_parens(g) {
-                        return Some(format!("malformed punctuation/parentheses in shown {} gloss", p.pos));
+                        return Some(format!(
+                            "malformed punctuation/parentheses in shown {} gloss",
+                            p.pos
+                        ));
                     }
                     for ex in &s.examples {
                         if let Some(&art) = artifacts.iter().find(|&&a| ex.contains(a)) {
-                            return Some(format!("raw artifact {art:?} in shown {} example", p.pos));
+                            return Some(format!(
+                                "raw artifact {art:?} in shown {} example",
+                                p.pos
+                            ));
                         }
                     }
                 }
@@ -1766,7 +1960,11 @@ fn detect_label_issue(entry: &Entry) -> Option<String> {
                 if lbl.is_empty() {
                     continue;
                 }
-                if lbl.contains("()") || lbl.contains("( ") || lbl.contains(" )") || lbl.contains("  ") {
+                if lbl.contains("()")
+                    || lbl.contains("( ")
+                    || lbl.contains(" )")
+                    || lbl.contains("  ")
+                {
                     return Some(format!("malformed label formatting ({lbl})"));
                 }
                 let parts: Vec<String> = lbl.split(',').map(|x| x.trim().to_lowercase()).collect();
@@ -1779,7 +1977,9 @@ fn detect_label_issue(entry: &Entry) -> Option<String> {
                         return Some(format!("duplicate token {part:?} in label ({lbl})"));
                     }
                     if NOISE_LABELS.contains(&part.as_str()) {
-                        return Some(format!("grammar noise token {part:?} left in label ({lbl})"));
+                        return Some(format!(
+                            "grammar noise token {part:?} left in label ({lbl})"
+                        ));
                     }
                 }
             }
@@ -1831,9 +2031,14 @@ fn run_query(pack: &Pack, spec: &QuerySpec) -> QueryResult {
             let got = pack.resolve(&spec.query, maybe_start);
             let mut reasons = Vec::new();
             if !spec.expect_top.is_empty() {
-                let matched = got.as_deref().is_some_and(|g| spec.expect_top.iter().any(|e| e == g));
+                let matched = got
+                    .as_deref()
+                    .is_some_and(|g| spec.expect_top.iter().any(|e| e == g));
                 if !matched {
-                    reasons.push(format!("resolved to {got:?}, expected [{}]", spec.expect_top.join("|")));
+                    reasons.push(format!(
+                        "resolved to {got:?}, expected [{}]",
+                        spec.expect_top.join("|")
+                    ));
                 }
             }
             QueryResult {
@@ -1896,7 +2101,11 @@ fn light_opening(entry: &LightEntry) -> (&str, &str, &str) {
     if is_heading_gloss(&first.gloss)
         && let Some(sub) = first.sub.first()
     {
-        let lbl = if sub.label.is_empty() { first.label.as_str() } else { sub.label.as_str() };
+        let lbl = if sub.label.is_empty() {
+            first.label.as_str()
+        } else {
+            sub.label.as_str()
+        };
         return (&part.pos, lbl, &sub.gloss);
     }
     (&part.pos, &first.label, &first.gloss)
@@ -1904,9 +2113,15 @@ fn light_opening(entry: &LightEntry) -> (&str, &str, &str) {
 
 fn light_has_any_shown_sensitive(entry: &LightEntry) -> bool {
     fn walk(senses: &[LightSense]) -> bool {
-        senses.iter().any(|s| !s.more && (has_sensitive_label(&s.label) || walk(&s.sub)))
+        senses
+            .iter()
+            .any(|s| !s.more && (has_sensitive_label(&s.label) || walk(&s.sub)))
     }
-    entry.words.iter().flat_map(|h| &h.parts).any(|p| walk(&p.senses))
+    entry
+        .words
+        .iter()
+        .flat_map(|h| &h.parts)
+        .any(|p| walk(&p.senses))
 }
 
 fn light_shown_sensitive_labels(entry: &LightEntry) -> String {
@@ -2003,7 +2218,9 @@ fn scan_full_pack(pack: &Pack, limit: usize) -> (FullPackAudit, BTreeSet<String>
                 local.total_json_bytes += rec.json().len() as u64;
                 let (_, _, ok) = classify_preview(rec.preview(), is_alias, &mut local.preview);
                 if !ok && local.preview_errors.len() < 100 {
-                    local.preview_errors.push(format!("{word}: {}", sanitize(rec.preview(), 100)));
+                    local
+                        .preview_errors
+                        .push(format!("{word}: {}", sanitize(rec.preview(), 100)));
                 }
                 let Ok(entry) = serde_json::from_str::<LightEntry>(rec.json()) else {
                     local.json_errors += 1;
@@ -2020,7 +2237,9 @@ fn scan_full_pack(pack: &Pack, limit: usize) -> (FullPackAudit, BTreeSet<String>
                         if pack.spelled(to).is_none() {
                             local.broken_redirect_count += 1;
                             if local.broken_redirects.len() < MAX_BROKEN_TRACKED {
-                                local.broken_redirects.insert(format!("{word} -({kind})-> {to}"));
+                                local
+                                    .broken_redirects
+                                    .insert(format!("{word} -({kind})-> {to}"));
                             }
                         }
                     }
@@ -2033,7 +2252,8 @@ fn scan_full_pack(pack: &Pack, limit: usize) -> (FullPackAudit, BTreeSet<String>
     let mut preview_error_samples = acc.preview_errors;
     preview_error_samples.sort();
     preview_error_samples.truncate(limit);
-    let broken_redirect_samples: Vec<String> = acc.broken_redirects.iter().take(limit).cloned().collect();
+    let broken_redirect_samples: Vec<String> =
+        acc.broken_redirects.iter().take(limit).cloned().collect();
     let denom = acc.scanned.max(1) as f64;
     let audit = FullPackAudit {
         scanned: acc.scanned,
@@ -2052,7 +2272,13 @@ fn scan_full_pack(pack: &Pack, limit: usize) -> (FullPackAudit, BTreeSet<String>
     (audit, acc.broken_redirects)
 }
 
-fn evaluate_pack(pack: &Pack, meta: PackMetaSummary, items: &[EvalItem], queries: &[QuerySpec], opts: &CommonOpts) -> EvalReport {
+fn evaluate_pack(
+    pack: &Pack,
+    meta: PackMetaSummary,
+    items: &[EvalItem],
+    queries: &[QuerySpec],
+    opts: &CommonOpts,
+) -> EvalReport {
     let mut anchor = 0usize;
     let mut machine = 0usize;
     let mut with_expectations = 0usize;
@@ -2081,7 +2307,9 @@ fn evaluate_pack(pack: &Pack, meta: PackMetaSummary, items: &[EvalItem], queries
             SourceKind::Machine => machine += 1,
         }
         *by_category.entry(item.category.clone()).or_default() += 1;
-        let has_exp = !item.expect_pos.is_empty() || !item.expect_groups.is_empty() || !item.forbid_terms.is_empty();
+        let has_exp = !item.expect_pos.is_empty()
+            || !item.expect_groups.is_empty()
+            || !item.forbid_terms.is_empty();
         if has_exp {
             with_expectations += 1;
         }
@@ -2090,7 +2318,12 @@ fn evaluate_pack(pack: &Pack, meta: PackMetaSummary, items: &[EvalItem], queries
         if !snap.exists {
             missing += 1;
             inv_missing += 1;
-            inv_samples.push(format!("missing: {} ({}/{})", item.word, item.source.as_str(), item.category));
+            inv_samples.push(format!(
+                "missing: {} ({}/{})",
+                item.word,
+                item.source.as_str(),
+                item.category
+            ));
         } else {
             present += 1;
             if !snap.tab_ok {
@@ -2110,7 +2343,10 @@ fn evaluate_pack(pack: &Pack, meta: PackMetaSummary, items: &[EvalItem], queries
             }
             if !snap.is_alias {
                 let empty_shown = entry.words.is_empty()
-                    || entry.words.iter().any(|h| h.parts.iter().any(|p| !p.senses.iter().any(|s| !s.more)));
+                    || entry
+                        .words
+                        .iter()
+                        .any(|h| h.parts.iter().any(|p| !p.senses.iter().any(|s| !s.more)));
                 if empty_shown {
                     inv_empty_shown += 1;
                     inv_samples.push(format!("empty_shown: {}", item.word));
@@ -2120,7 +2356,8 @@ fn evaluate_pack(pack: &Pack, meta: PackMetaSummary, items: &[EvalItem], queries
                 for (to, _) in links {
                     if pack.spelled(to).is_none() {
                         inv_broken += 1;
-                        inv_samples.push(format!("broken_redirect: {} -({kind})-> {to}", item.word));
+                        inv_samples
+                            .push(format!("broken_redirect: {} -({kind})-> {to}", item.word));
                     }
                 }
             }
@@ -2145,7 +2382,11 @@ fn evaluate_pack(pack: &Pack, meta: PackMetaSummary, items: &[EvalItem], queries
     inv_samples.sort();
     inv_samples.truncate(opts.limit);
 
-    exp_failures.sort_by(|a, b| Reverse(a.rank).cmp(&Reverse(b.rank)).then_with(|| a.word.cmp(&b.word)));
+    exp_failures.sort_by(|a, b| {
+        Reverse(a.rank)
+            .cmp(&Reverse(b.rank))
+            .then_with(|| a.word.cmp(&b.word))
+    });
     let exp_failed = exp_failures.len();
     exp_failures.truncate(opts.limit);
 
@@ -2163,9 +2404,14 @@ fn evaluate_pack(pack: &Pack, meta: PackMetaSummary, items: &[EvalItem], queries
             SourceKind::Anchor => anchor_flags += 1,
             SourceKind::Machine => machine_flags += 1,
         }
-        *counts_by_kind.entry(f.kind.as_str().to_owned()).or_default() += 1;
+        *counts_by_kind
+            .entry(f.kind.as_str().to_owned())
+            .or_default() += 1;
         *counts_by_category.entry(f.category.clone()).or_default() += 1;
-        samples_by_kind.entry(f.kind.as_str().to_owned()).or_default().push(f);
+        samples_by_kind
+            .entry(f.kind.as_str().to_owned())
+            .or_default()
+            .push(f);
     }
     for list in samples_by_kind.values_mut() {
         list.sort_by(|a, b| {
@@ -2179,11 +2425,16 @@ fn evaluate_pack(pack: &Pack, meta: PackMetaSummary, items: &[EvalItem], queries
 
     let query_results: Vec<QueryResult> = queries.iter().map(|q| run_query(pack, q)).collect();
     let q_passed = query_results.iter().filter(|r| r.passed).count();
-    let mut q_failures: Vec<QueryResult> = query_results.into_iter().filter(|r| !r.passed).collect();
+    let mut q_failures: Vec<QueryResult> =
+        query_results.into_iter().filter(|r| !r.passed).collect();
     let q_failed = q_failures.len();
     q_failures.truncate(opts.limit);
 
-    let full_pack = if opts.eval_only { None } else { Some(scan_full_pack(pack, opts.limit).0) };
+    let full_pack = if opts.eval_only {
+        None
+    } else {
+        Some(scan_full_pack(pack, opts.limit).0)
+    };
 
     EvalReport {
         pack: meta,
@@ -2291,7 +2542,11 @@ fn push_top_brief(list: &mut Vec<WordBrief>, item: WordBrief, cap: usize) {
     }
     list.push(item);
     if list.len() > cap * 4 {
-        list.sort_by(|a, b| Reverse(a.rank).cmp(&Reverse(b.rank)).then_with(|| a.word.cmp(&b.word)));
+        list.sort_by(|a, b| {
+            Reverse(a.rank)
+                .cmp(&Reverse(b.rank))
+                .then_with(|| a.word.cmp(&b.word))
+        });
         list.truncate(cap);
     }
 }
@@ -2333,15 +2588,21 @@ impl FullDiffAcc {
         self.removed_own += other.removed_own;
         self.removed_alias += other.removed_alias;
         self.removed_samples.extend(other.removed_samples);
-        self.removed_samples
-            .sort_by(|a, b| Reverse(a.rank).cmp(&Reverse(b.rank)).then_with(|| a.word.cmp(&b.word)));
+        self.removed_samples.sort_by(|a, b| {
+            Reverse(a.rank)
+                .cmp(&Reverse(b.rank))
+                .then_with(|| a.word.cmp(&b.word))
+        });
         self.removed_samples.truncate(cap);
 
         self.alias_to_own += other.alias_to_own;
         self.own_to_alias += other.own_to_alias;
         self.alias_flip_samples.extend(other.alias_flip_samples);
-        self.alias_flip_samples
-            .sort_by(|a, b| Reverse(a.rank).cmp(&Reverse(b.rank)).then_with(|| a.word.cmp(&b.word)));
+        self.alias_flip_samples.sort_by(|a, b| {
+            Reverse(a.rank)
+                .cmp(&Reverse(b.rank))
+                .then_with(|| a.word.cmp(&b.word))
+        });
         self.alias_flip_samples.truncate(cap);
 
         self.first_meaning_changed_total += other.first_meaning_changed_total;
@@ -2349,7 +2610,8 @@ impl FullDiffAcc {
         self.first_meaning_changed_alias_target += other.first_meaning_changed_alias_target;
         self.opening_pos_changed += other.opening_pos_changed;
         self.opening_label_changed += other.opening_label_changed;
-        self.first_meaning_samples.extend(other.first_meaning_samples);
+        self.first_meaning_samples
+            .extend(other.first_meaning_samples);
         self.first_meaning_samples.sort_by(|a, b| {
             Reverse(a.old_rank.max(a.new_rank))
                 .cmp(&Reverse(b.old_rank.max(b.new_rank)))
@@ -2361,7 +2623,8 @@ impl FullDiffAcc {
         self.sensitive_opening_removed += other.sensitive_opening_removed;
         self.sensitive_any_added += other.sensitive_any_added;
         self.sensitive_any_removed += other.sensitive_any_removed;
-        self.sensitive_shift_samples.extend(other.sensitive_shift_samples);
+        self.sensitive_shift_samples
+            .extend(other.sensitive_shift_samples);
         self.sensitive_shift_samples.sort_by(|a, b| {
             (a.scope != "opening")
                 .cmp(&(b.scope != "opening"))
@@ -2464,13 +2727,21 @@ fn diff_full_packs(old_pack: &Pack, new_pack: &Pack, limit: usize) -> FullPackDi
                 }
 
                 let (old_pos, old_lbl, old_gloss) = if old_alias {
-                    let (to, rel) = old_e.see.first().map(|(t, r)| (t.as_str(), r.as_str())).unwrap_or(("", ""));
+                    let (to, rel) = old_e
+                        .see
+                        .first()
+                        .map(|(t, r)| (t.as_str(), r.as_str()))
+                        .unwrap_or(("", ""));
                     ("@alias", to, rel)
                 } else {
                     light_opening(&old_e)
                 };
                 let (new_pos, new_lbl, new_gloss) = if new_alias {
-                    let (to, rel) = new_e.see.first().map(|(t, r)| (t.as_str(), r.as_str())).unwrap_or(("", ""));
+                    let (to, rel) = new_e
+                        .see
+                        .first()
+                        .map(|(t, r)| (t.as_str(), r.as_str()))
+                        .unwrap_or(("", ""));
                     ("@alias", to, rel)
                 } else {
                     light_opening(&new_e)
@@ -2541,7 +2812,11 @@ fn diff_full_packs(old_pack: &Pack, new_pack: &Pack, limit: usize) -> FullPackDi
                             source: None,
                             category: None,
                             rank: old_rank.max(new_rank),
-                            direction: if new_sens_open { "added".to_owned() } else { "removed".to_owned() },
+                            direction: if new_sens_open {
+                                "added".to_owned()
+                            } else {
+                                "removed".to_owned()
+                            },
                             scope: "opening".to_owned(),
                             old_labels: sanitize(old_lbl, 60),
                             new_labels: sanitize(new_lbl, 60),
@@ -2562,7 +2837,11 @@ fn diff_full_packs(old_pack: &Pack, new_pack: &Pack, limit: usize) -> FullPackDi
                             source: None,
                             category: None,
                             rank: old_rank.max(new_rank),
-                            direction: if new_sens_any { "added".to_owned() } else { "removed".to_owned() },
+                            direction: if new_sens_any {
+                                "added".to_owned()
+                            } else {
+                                "removed".to_owned()
+                            },
                             scope: "shown_sense".to_owned(),
                             old_labels: sanitize(&light_shown_sensitive_labels(&old_e), 60),
                             new_labels: sanitize(&light_shown_sensitive_labels(&new_e), 60),
@@ -2576,13 +2855,17 @@ fn diff_full_packs(old_pack: &Pack, new_pack: &Pack, limit: usize) -> FullPackDi
         })
         .reduce(FullDiffAcc::default, |a, b| a.merge(b, cap));
 
-    diff_acc
-        .removed_samples
-        .sort_by(|a, b| Reverse(a.rank).cmp(&Reverse(b.rank)).then_with(|| a.word.cmp(&b.word)));
+    diff_acc.removed_samples.sort_by(|a, b| {
+        Reverse(a.rank)
+            .cmp(&Reverse(b.rank))
+            .then_with(|| a.word.cmp(&b.word))
+    });
     diff_acc.removed_samples.truncate(limit);
-    diff_acc
-        .alias_flip_samples
-        .sort_by(|a, b| Reverse(a.rank).cmp(&Reverse(b.rank)).then_with(|| a.word.cmp(&b.word)));
+    diff_acc.alias_flip_samples.sort_by(|a, b| {
+        Reverse(a.rank)
+            .cmp(&Reverse(b.rank))
+            .then_with(|| a.word.cmp(&b.word))
+    });
     diff_acc.alias_flip_samples.truncate(limit);
     diff_acc.first_meaning_samples.sort_by(|a, b| {
         Reverse(a.old_rank.max(a.new_rank))
@@ -2650,14 +2933,19 @@ fn diff_full_packs(old_pack: &Pack, new_pack: &Pack, limit: usize) -> FullPackDi
             a.own += b.own;
             a.alias += b.alias;
             a.samples.extend(b.samples);
-            a.samples
-                .sort_by(|x, y| Reverse(x.rank).cmp(&Reverse(y.rank)).then_with(|| x.word.cmp(&y.word)));
+            a.samples.sort_by(|x, y| {
+                Reverse(x.rank)
+                    .cmp(&Reverse(y.rank))
+                    .then_with(|| x.word.cmp(&y.word))
+            });
             a.samples.truncate(cap);
             a
         });
-    added_acc
-        .samples
-        .sort_by(|a, b| Reverse(a.rank).cmp(&Reverse(b.rank)).then_with(|| a.word.cmp(&b.word)));
+    added_acc.samples.sort_by(|a, b| {
+        Reverse(a.rank)
+            .cmp(&Reverse(b.rank))
+            .then_with(|| a.word.cmp(&b.word))
+    });
     added_acc.samples.truncate(limit);
 
     let newly_broken: Vec<String> = new_broken.difference(&old_broken).cloned().collect();
@@ -2748,16 +3036,22 @@ fn cmd_compare(old_path: &Path, new_path: &Path, opts: &CommonOpts) -> Result<Ex
 
         if let Some((_, rec, entry)) = old_loaded {
             for f in check_flags(item, &old_snap, &rec, &entry) {
-                *old_flag_counts.entry(f.kind.as_str().to_owned()).or_default() += 1;
+                *old_flag_counts
+                    .entry(f.kind.as_str().to_owned())
+                    .or_default() += 1;
             }
         }
         if let Some((_, rec, entry)) = new_loaded {
             for f in check_flags(item, &new_snap, &rec, &entry) {
-                *new_flag_counts.entry(f.kind.as_str().to_owned()).or_default() += 1;
+                *new_flag_counts
+                    .entry(f.kind.as_str().to_owned())
+                    .or_default() += 1;
             }
         }
 
-        let has_exp = !item.expect_pos.is_empty() || !item.expect_groups.is_empty() || !item.forbid_terms.is_empty();
+        let has_exp = !item.expect_pos.is_empty()
+            || !item.expect_groups.is_empty()
+            || !item.forbid_terms.is_empty();
         if has_exp {
             exp_checked += 1;
             let old_fail = check_expectations(item, &old_snap);
@@ -2780,7 +3074,14 @@ fn cmd_compare(old_path: &Path, new_path: &Path, opts: &CommonOpts) -> Result<Ex
         if old_snap.exists && new_snap.exists {
             let mut change_kinds = Vec::new();
             if old_snap.is_alias != new_snap.is_alias {
-                change_kinds.push(if new_snap.is_alias { "own_to_alias" } else { "alias_to_own" }.to_owned());
+                change_kinds.push(
+                    if new_snap.is_alias {
+                        "own_to_alias"
+                    } else {
+                        "alias_to_own"
+                    }
+                    .to_owned(),
+                );
             } else if old_snap.is_alias {
                 if old_snap.redirect_to != new_snap.redirect_to {
                     change_kinds.push("redirect_target".to_owned());
@@ -2820,8 +3121,16 @@ fn cmd_compare(old_path: &Path, new_path: &Path, opts: &CommonOpts) -> Result<Ex
                     old_rank: old_snap.rank,
                     new_rank: new_snap.rank,
                     change_kinds,
-                    old_pos: if old_snap.is_alias { "@alias".to_owned() } else { old_snap.pos.clone() },
-                    new_pos: if new_snap.is_alias { "@alias".to_owned() } else { new_snap.pos.clone() },
+                    old_pos: if old_snap.is_alias {
+                        "@alias".to_owned()
+                    } else {
+                        old_snap.pos.clone()
+                    },
+                    new_pos: if new_snap.is_alias {
+                        "@alias".to_owned()
+                    } else {
+                        new_snap.pos.clone()
+                    },
                     old_label: sanitize(&old_snap.label, 60),
                     new_label: sanitize(&new_snap.label, 60),
                     old_gloss: sanitize(&old_gloss, 110),
@@ -2835,7 +3144,12 @@ fn cmd_compare(old_path: &Path, new_path: &Path, opts: &CommonOpts) -> Result<Ex
                     source: Some(item.source),
                     category: Some(item.category.clone()),
                     rank: old_snap.rank.max(new_snap.rank),
-                    direction: if new_snap.sensitive_opening { "added" } else { "removed" }.to_owned(),
+                    direction: if new_snap.sensitive_opening {
+                        "added"
+                    } else {
+                        "removed"
+                    }
+                    .to_owned(),
                     scope: "opening".to_owned(),
                     old_labels: sanitize(&old_snap.label, 60),
                     new_labels: sanitize(&new_snap.label, 60),
@@ -2859,7 +3173,12 @@ fn cmd_compare(old_path: &Path, new_path: &Path, opts: &CommonOpts) -> Result<Ex
                     source: Some(item.source),
                     category: Some(item.category.clone()),
                     rank: old_snap.rank.max(new_snap.rank),
-                    direction: if new_snap.sensitive_any_shown { "added" } else { "removed" }.to_owned(),
+                    direction: if new_snap.sensitive_any_shown {
+                        "added"
+                    } else {
+                        "removed"
+                    }
+                    .to_owned(),
                     scope: "shown_sense".to_owned(),
                     old_labels: sanitize(&old_l.join("; "), 60),
                     new_labels: sanitize(&new_l.join("; "), 60),
@@ -2881,7 +3200,11 @@ fn cmd_compare(old_path: &Path, new_path: &Path, opts: &CommonOpts) -> Result<Ex
     added_in_new.truncate(opts.limit);
     removed_in_new.sort();
     removed_in_new.truncate(opts.limit);
-    exp_regressions.sort_by(|a, b| Reverse(a.rank).cmp(&Reverse(b.rank)).then_with(|| a.word.cmp(&b.word)));
+    exp_regressions.sort_by(|a, b| {
+        Reverse(a.rank)
+            .cmp(&Reverse(b.rank))
+            .then_with(|| a.word.cmp(&b.word))
+    });
     // The display limit only caps examples. A zero or small limit must
     // never mask a regression or change the pass/fail exit status.
     let regression_count = exp_regressions.len();
@@ -2892,7 +3215,9 @@ fn cmd_compare(old_path: &Path, new_path: &Path, opts: &CommonOpts) -> Result<Ex
     changed_samples.sort_by(|a, b| {
         a.source
             .cmp(&b.source)
-            .then_with(|| Reverse(a.old_rank.max(a.new_rank)).cmp(&Reverse(b.old_rank.max(b.new_rank))))
+            .then_with(|| {
+                Reverse(a.old_rank.max(a.new_rank)).cmp(&Reverse(b.old_rank.max(b.new_rank)))
+            })
             .then_with(|| a.word.cmp(&b.word))
     });
     changed_samples.truncate(opts.limit);
@@ -2958,10 +3283,18 @@ fn cmd_compare(old_path: &Path, new_path: &Path, opts: &CommonOpts) -> Result<Ex
             }
         }
     }
-    q_changes.sort_by(|a, b| b.top1_changed.cmp(&a.top1_changed).then_with(|| a.query.cmp(&b.query)));
+    q_changes.sort_by(|a, b| {
+        b.top1_changed
+            .cmp(&a.top1_changed)
+            .then_with(|| a.query.cmp(&b.query))
+    });
     q_changes.truncate(opts.limit);
 
-    let full_diff = if opts.eval_only { None } else { Some(diff_full_packs(&old_pack, &new_pack, opts.limit)) };
+    let full_diff = if opts.eval_only {
+        None
+    } else {
+        Some(diff_full_packs(&old_pack, &new_pack, opts.limit))
+    };
 
     let report = CompareReport {
         old_pack: old_meta,
@@ -3052,7 +3385,12 @@ fn sample_word_eligible(word: &str) -> bool {
     first.is_alphabetic() && (last.is_alphabetic() || last == '.' || last == '\'')
 }
 
-fn cmd_sample(pack_path: &Path, data_dir: &Path, count: usize, out: Option<&Path>) -> Result<(), Failure> {
+fn cmd_sample(
+    pack_path: &Path,
+    data_dir: &Path,
+    count: usize,
+    out: Option<&Path>,
+) -> Result<(), Failure> {
     let (pack, meta) = open_pack(pack_path)?;
     let mut exclude = HashSet::new();
     let anchors_path = data_dir.join("anchors.tsv");
@@ -3081,7 +3419,10 @@ fn cmd_sample(pack_path: &Path, data_dir: &Path, count: usize, out: Option<&Path
         ("alias_sample", 90),
     ];
     let base_sum: usize = STRATA.iter().map(|(_, q)| *q).sum();
-    let mut quotas: Vec<usize> = STRATA.iter().map(|(_, q)| (*q * count) / base_sum).collect();
+    let mut quotas: Vec<usize> = STRATA
+        .iter()
+        .map(|(_, q)| (*q * count) / base_sum)
+        .collect();
     let assigned: usize = quotas.iter().sum();
     if count > assigned {
         quotas[0] += count - assigned;
@@ -3197,7 +3538,11 @@ fn cmd_sample(pack_path: &Path, data_dir: &Path, count: usize, out: Option<&Path
         }
         chosen.sort_by(|a, b| Reverse(a.1).cmp(&Reverse(b.1)).then_with(|| a.0.cmp(&b.0)));
         for (word, rank, is_alias) in chosen {
-            writeln!(out_text, "{word}\t{name}\t{rank}\t{}", if is_alias { "1" } else { "0" })?;
+            writeln!(
+                out_text,
+                "{word}\t{name}\t{rank}\t{}",
+                if is_alias { "1" } else { "0" }
+            )?;
         }
     }
 
@@ -3212,7 +3557,10 @@ fn cmd_inspect(pack_path: &Path, data_dir: &Path, words: &[String]) -> Result<()
         .into_iter()
         .map(|i| (i.word.clone(), i))
         .collect();
-    println!("Pack: {} (edition={}, records={})", meta.path, meta.edition, meta.total_records);
+    println!(
+        "Pack: {} (edition={}, records={})",
+        meta.path, meta.edition, meta.total_records
+    );
     for w in words {
         let item = items.get(w).cloned().unwrap_or(EvalItem {
             word: w.clone(),
@@ -3224,7 +3572,12 @@ fn cmd_inspect(pack_path: &Path, data_dir: &Path, words: &[String]) -> Result<()
             notes: String::new(),
         });
         let (snap, loaded) = snapshot_word(&pack, w);
-        println!("\n=== {} ({}/{}) ===", sanitize(w, 80), item.source.as_str(), item.category);
+        println!(
+            "\n=== {} ({}/{}) ===",
+            sanitize(w, 80),
+            item.source.as_str(),
+            item.category
+        );
         if !snap.exists {
             println!("  MISSING from pack");
             continue;
@@ -3250,7 +3603,11 @@ fn cmd_inspect(pack_path: &Path, data_dir: &Path, words: &[String]) -> Result<()
             println!(
                 "  opening: [{}] {} {}",
                 snap.pos,
-                if snap.label.is_empty() { String::new() } else { format!("({})", snap.label) },
+                if snap.label.is_empty() {
+                    String::new()
+                } else {
+                    format!("({})", snap.label)
+                },
                 sanitize(&snap.gloss, 160)
             );
         }
@@ -3259,7 +3616,10 @@ fn cmd_inspect(pack_path: &Path, data_dir: &Path, words: &[String]) -> Result<()
         }
         if let Some(fail) = check_expectations(&item, &snap) {
             println!("  EXPECTATION FAIL: {}", fail.reasons.join("; "));
-        } else if !item.expect_pos.is_empty() || !item.expect_groups.is_empty() || !item.forbid_terms.is_empty() {
+        } else if !item.expect_pos.is_empty()
+            || !item.expect_groups.is_empty()
+            || !item.forbid_terms.is_empty()
+        {
             println!("  EXPECTATION: PASS");
         }
         if let Some((_, rec, entry)) = loaded {
@@ -3298,7 +3658,11 @@ fn fmt_mb(bytes: u64) -> String {
 }
 
 fn fmt_signed(n: i64) -> String {
-    if n > 0 { format!("+{n}") } else { format!("{n}") }
+    if n > 0 {
+        format!("+{n}")
+    } else {
+        format!("{n}")
+    }
 }
 
 fn render_eval_text(r: &EvalReport) -> String {
@@ -3325,11 +3689,20 @@ fn render_eval_text(r: &EvalReport) -> String {
         r.eval_set.present,
         r.eval_set.missing
     );
-    let cats: Vec<String> = r.eval_set.by_category.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    let cats: Vec<String> = r
+        .eval_set
+        .by_category
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect();
     let _ = writeln!(out, "Categories: {}", cats.join(", "));
 
     if let Some(fp) = &r.full_pack {
-        let _ = writeln!(out, "\n## Full-Pack Structural Audit ({} records)", fp.scanned);
+        let _ = writeln!(
+            out,
+            "\n## Full-Pack Structural Audit ({} records)",
+            fp.scanned
+        );
         let _ = writeln!(
             out,
             "- Integrity: json_errors={}, alias_mismatches={}, empty_shown_entries={}, broken_redirects={}",
@@ -3392,7 +3765,11 @@ fn render_eval_text(r: &EvalReport) -> String {
         r.expectations.passed, r.expectations.checked, r.expectations.failed
     );
     for f in &r.expectations.failures {
-        let lbl = if f.opening_label.is_empty() { String::new() } else { format!("({}) ", f.opening_label) };
+        let lbl = if f.opening_label.is_empty() {
+            String::new()
+        } else {
+            format!("({}) ", f.opening_label)
+        };
         let _ = writeln!(
             out,
             "  - [FAIL] {} ({}/{} r={}) [{}] {lbl}{} -- {}",
@@ -3437,7 +3814,12 @@ fn render_eval_text(r: &EvalReport) -> String {
     );
     for kind in FlagKind::ALL {
         let key = kind.as_str();
-        let count = r.review_candidates.counts_by_kind.get(key).copied().unwrap_or(0);
+        let count = r
+            .review_candidates
+            .counts_by_kind
+            .get(key)
+            .copied()
+            .unwrap_or(0);
         let _ = writeln!(out, "\n### {key} ({count}) -- {}", kind.note());
         if let Some(samples) = r.review_candidates.samples_by_kind.get(key) {
             for s in samples {
@@ -3560,13 +3942,21 @@ fn render_compare_text(r: &CompareReport) -> String {
         if !fd.added_samples.is_empty() {
             let _ = writeln!(out, "\n### Top-Ranked Added Headwords (capped)");
             for s in &fd.added_samples {
-                let _ = writeln!(out, "  + {} (r={} alias={}): {}", s.word, s.rank, s.is_alias, s.detail);
+                let _ = writeln!(
+                    out,
+                    "  + {} (r={} alias={}): {}",
+                    s.word, s.rank, s.is_alias, s.detail
+                );
             }
         }
         if !fd.removed_samples.is_empty() {
             let _ = writeln!(out, "\n### Top-Ranked Removed Headwords (capped)");
             for s in &fd.removed_samples {
-                let _ = writeln!(out, "  - {} (r={} alias={}): {}", s.word, s.rank, s.is_alias, s.detail);
+                let _ = writeln!(
+                    out,
+                    "  - {} (r={} alias={}): {}",
+                    s.word, s.rank, s.is_alias, s.detail
+                );
             }
         }
         if !fd.alias_flip_samples.is_empty() {
@@ -3576,7 +3966,10 @@ fn render_compare_text(r: &CompareReport) -> String {
             }
         }
         if !fd.first_meaning_samples.is_empty() {
-            let _ = writeln!(out, "\n### Top-Ranked Changed First Meanings (full pack, capped)");
+            let _ = writeln!(
+                out,
+                "\n### Top-Ranked Changed First Meanings (full pack, capped)"
+            );
             for c in &fd.first_meaning_samples {
                 let _ = writeln!(
                     out,
@@ -3701,7 +4094,11 @@ fn render_compare_text(r: &CompareReport) -> String {
     }
 
     let qd = &r.query_diff;
-    let _ = writeln!(out, "\n## Representative Suggestion & Resolution Diff ({} queries)", qd.checked);
+    let _ = writeln!(
+        out,
+        "\n## Representative Suggestion & Resolution Diff ({} queries)",
+        qd.checked
+    );
     let _ = writeln!(
         out,
         "- Passed: {}/{} -> {}/{} | top1_changed={} | top5_changed={} | guess_mode_changed={} | regressions={} | improvements={}",

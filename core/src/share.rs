@@ -23,7 +23,9 @@ pub fn share<T: Send>(jobs: usize, work: impl Fn(usize) -> T + Sync) -> Vec<T> {
         let job = next.fetch_add(1, Ordering::Relaxed);
         if job < jobs {
             let result = work(job);
-            done.lock().unwrap_or_else(|e| e.into_inner()).push((job, result));
+            done.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push((job, result));
         }
         job < jobs
     };
@@ -35,7 +37,9 @@ pub fn share<T: Send>(jobs: usize, work: impl Fn(usize) -> T + Sync) -> Vec<T> {
     thread::scope(|scope| {
         while step() {
             if helped.is_none() && start.elapsed() > SLOW {
-                let Ok(guard) = HELPED.try_lock() else { continue };
+                let Ok(guard) = HELPED.try_lock() else {
+                    continue;
+                };
                 helped = Some(guard);
                 let left = jobs.saturating_sub(next.load(Ordering::Relaxed));
                 for _ in 0..HELPERS.min(left) {
@@ -86,14 +90,21 @@ mod tests {
             thread::sleep(SLOW);
             (job, thread::current().id())
         });
-        assert!(seen.iter().map(|s| s.0).eq(0..jobs), "results keep their order");
+        assert!(
+            seen.iter().map(|s| s.0).eq(0..jobs),
+            "results keep their order"
+        );
         seen.into_iter().map(|s| s.1).collect()
     }
 
     #[test]
     fn slow_work_gets_a_few_helpers_however_many_ask() {
         assert_eq!(threads(0).len(), 0);
-        assert_eq!(threads(1), HashSet::from([thread::current().id()]), "nothing to hand over");
+        assert_eq!(
+            threads(1),
+            HashSet::from([thread::current().id()]),
+            "nothing to hand over"
+        );
         assert!(threads(60).len() > 1);
         let running = AtomicUsize::new(0);
         thread::scope(|scope| {

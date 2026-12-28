@@ -99,7 +99,9 @@ impl Pack {
                 .first()
                 .is_some_and(|&id| self.prefix_score(id, &spellings) < 24 || k == "alott")
             && let Some((quality, id)) = self.near(&k).first().copied()
-            && quality >= 12 && !rest.contains(&id) && !self.is_alias(id)
+            && quality >= 12
+            && !rest.contains(&id)
+            && !self.is_alias(id)
             && let Some(hit) = self.answer(id)
             && !key(&hit.word).starts_with(&k)
         {
@@ -109,7 +111,12 @@ impl Pack {
         self.extend(&mut hits, rest, limit);
         if hits.is_empty() {
             let n = limit.min(8);
-            let candidates = self.near(&k).into_iter().map(|(_, id)| id).take(n * 3).collect();
+            let candidates = self
+                .near(&k)
+                .into_iter()
+                .map(|(_, id)| id)
+                .take(n * 3)
+                .collect();
             self.extend(&mut hits, candidates, n);
             guess = !hits.is_empty();
         }
@@ -191,7 +198,9 @@ impl Pack {
         }
         let text = text.replace('’', "'");
         // Initialisms such as "US" keep their capitals.
-        let title = text.split([' ', '-']).all(|w| !w.chars().skip(1).any(char::is_uppercase));
+        let title = text
+            .split([' ', '-'])
+            .all(|w| !w.chars().skip(1).any(char::is_uppercase));
         let casual = maybe_start && title;
         let lowered = casual.then(|| text.to_lowercase());
         let find = |t: &str, accept: &dyn Fn(u32, &str) -> bool| {
@@ -214,7 +223,9 @@ impl Pack {
                     && word.replace('’', "'").eq_ignore_ascii_case(whole)
                     && self.score(id) + FAR_RARER > stem_score
             };
-            return find(whole, &own).or_else(|| find(stem, &any)).or_else(|| find(&text, &any));
+            return find(whole, &own)
+                .or_else(|| find(stem, &any))
+                .or_else(|| find(&text, &any));
         }
         find(whole, &any)
             .or_else(|| {
@@ -278,13 +289,27 @@ impl Pack {
         // These pairs are worth comparing directly. They are never synonyms
         // and never displace an exact search result.
         const CONFUSED: [(&str, &str); 9] = [
-            ("affect", "effect"), ("imply", "infer"), ("principal", "principle"),
-            ("complement", "compliment"), ("stationary", "stationery"), ("discreet", "discrete"),
-            ("elicit", "illicit"), ("farther", "further"), ("lie", "lay"),
+            ("affect", "effect"),
+            ("imply", "infer"),
+            ("principal", "principle"),
+            ("complement", "compliment"),
+            ("stationary", "stationery"),
+            ("discreet", "discrete"),
+            ("elicit", "illicit"),
+            ("farther", "further"),
+            ("lie", "lay"),
         ];
         for (a, b) in CONFUSED {
-            let other = if record.display() == a { b } else if record.display() == b { a } else { continue };
-            if let Some(other) = self.spelled(other) && !ids.contains(&other) {
+            let other = if record.display() == a {
+                b
+            } else if record.display() == b {
+                a
+            } else {
+                continue;
+            };
+            if let Some(other) = self.spelled(other)
+                && !ids.contains(&other)
+            {
                 ids.insert(0, other);
             }
         }
@@ -412,7 +437,9 @@ impl Pack {
         const COMMON: i32 = 40;
         /// Shares of the dictionary, enough to keep slow and fast cores busy.
         const PARTS: u32 = 32;
-        let Some(glob) = Glob::new(pattern) else { return };
+        let Some(glob) = Glob::new(pattern) else {
+            return;
+        };
         let n = limit.saturating_mul(2);
         let scope = self.prefix(&glob.prefix);
         if scope.is_empty() {
@@ -496,16 +523,20 @@ impl Pack {
         // Common endings such as *ing can have tens of thousands of
         // entries. Stop early only if the rank-ordered table fills the heap.
         // Shorter suffixes have already tried this in matching().
-        if buckets.broad && glob.suffix.len() >= 2
+        if buckets.broad
+            && glob.suffix.len() >= 2
             && let Some(ids) = self.frequent_matches(n, skip, |key| match direct {
-                Some(allow_exact) => key.ends_with(glob.suffix.as_bytes())
-                    && (allow_exact || key.len() > glob.suffix.len()),
+                Some(allow_exact) => {
+                    key.ends_with(glob.suffix.as_bytes())
+                        && (allow_exact || key.len() > glob.suffix.len())
+                }
                 None => glob.matches(key),
             })
         {
             return Some(ids);
         }
-        if buckets.broad && direct.is_none()
+        if buckets.broad
+            && direct.is_none()
             && (!glob.fixed_tail() || !buckets.can_narrow(|end| glob.matches_ending(end).is_some()))
         {
             return None;
@@ -601,8 +632,19 @@ impl Pack {
         };
         let mut next = wanted_from(part.start);
         let mut best = wildcard::Best::new(n);
-        let mut branches = vec![Branch { node: keys.root().addr(), value: 0, end: self.len(), state: glob.start() }];
-        while let Some(Branch { node, value, mut end, state }) = branches.pop() {
+        let mut branches = vec![Branch {
+            node: keys.root().addr(),
+            value: 0,
+            end: self.len(),
+            state: glob.start(),
+        }];
+        while let Some(Branch {
+            node,
+            value,
+            mut end,
+            state,
+        }) = branches.pop()
+        {
             let first = unpack(value).start;
             if next < first {
                 next = wanted_from(first);
@@ -629,7 +671,12 @@ impl Pack {
                 let value = value + step.out.value();
                 let state = glob.accept(&state, step.inp);
                 if glob.can_match(&state) {
-                    branches.push(Branch { node: step.addr, value, end, state });
+                    branches.push(Branch {
+                        node: step.addr,
+                        value,
+                        end,
+                        state,
+                    });
                 }
                 end = unpack(value).start;
             }
@@ -656,12 +703,23 @@ impl Pack {
         let keys = self.keys().as_fst();
         let root = keys.root().addr();
         let mut branches = Vec::with_capacity(64);
-        branches.push(Branch { node: root, value: 0, state: typo.start(), same_start: false });
+        branches.push(Branch {
+            node: root,
+            value: 0,
+            state: typo.start(),
+            same_start: false,
+        });
         let first_byte = k.as_bytes()[0];
         let mut found: Vec<(i32, u32)> = Vec::with_capacity(64);
         // Track just the distance state and the first-byte match for each
         // live branch. We can score a final node without rebuilding its key.
-        while let Some(Branch { node, value, state, same_start }) = branches.pop() {
+        while let Some(Branch {
+            node,
+            value,
+            state,
+            same_start,
+        }) = branches.pop()
+        {
             let node = keys.node(node);
             let mut collect = |output, distance| {
                 // Prefer a common word with the same first letter.
@@ -710,7 +768,8 @@ impl Pack {
         // headword. No phonetic index and no second full edit-distance walk.
         if let Some(spelling) = respell(k)
             && let Some(id) = self.spelled(&spelling)
-            && !self.is_alias(id) && self.score(id) >= 15
+            && !self.is_alias(id)
+            && self.score(id) >= 15
         {
             found.retain(|&(_, candidate)| candidate != id);
             found.push((self.score(id) - 15, id));
@@ -789,7 +848,9 @@ fn respell(k: &str) -> Option<String> {
         return None;
     }
     if let Some(rest) = k.strip_prefix("nem") {
-        let ending = rest.strip_suffix("ik").map_or_else(|| rest.to_owned(), |s| format!("{s}ic"));
+        let ending = rest
+            .strip_suffix("ik")
+            .map_or_else(|| rest.to_owned(), |s| format!("{s}ic"));
         return Some(format!("mnem{ending}"));
     }
     if let Some(rest) = k.strip_prefix("syc") {
@@ -812,8 +873,16 @@ fn pronunciation(json: &str) -> Option<String> {
         region: String,
         text: String,
     }
-    let Ipa { region, text } = serde_json::from_str::<Entry>(json).ok()?.ipa.into_iter().next()?;
-    Some(if region.is_empty() { text } else { format!("{region} {text}") })
+    let Ipa { region, text } = serde_json::from_str::<Entry>(json)
+        .ok()?
+        .ipa
+        .into_iter()
+        .next()?;
+    Some(if region.is_empty() {
+        text
+    } else {
+        format!("{region} {text}")
+    })
 }
 
 /// The base word an entry redirects to.
@@ -823,5 +892,10 @@ fn first_redirect(json: &str) -> Option<String> {
         #[serde(default)]
         see: Vec<(String, String)>,
     }
-    serde_json::from_str::<See>(json).ok()?.see.into_iter().next().map(|(word, _)| word)
+    serde_json::from_str::<See>(json)
+        .ok()?
+        .see
+        .into_iter()
+        .next()
+        .map(|(word, _)| word)
 }

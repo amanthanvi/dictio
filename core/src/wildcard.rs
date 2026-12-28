@@ -50,7 +50,11 @@ pub(super) struct Best {
 
 impl Best {
     pub(super) fn new(n: usize) -> Self {
-        Self { heap: BinaryHeap::new(), n, count: 0 }
+        Self {
+            heap: BinaryHeap::new(),
+            n,
+            count: 0,
+        }
     }
 
     /// For a forward scan, equal scores cannot displace earlier ids.
@@ -82,7 +86,10 @@ impl Best {
         let mut kept = self.heap.into_vec();
         kept.sort_unstable_by(|a, b| b.score.cmp(&a.score).then(a.id.cmp(&b.id)));
         let ids = kept.into_iter().map(|k| k.id).collect();
-        Found { ids, count: self.count }
+        Found {
+            ids,
+            count: self.count,
+        }
     }
 }
 
@@ -92,15 +99,29 @@ pub(super) fn merge(found: Vec<Found>, n: usize, score: impl Fn(u32) -> i32) -> 
     let mut heap = BinaryHeap::new();
     for (list, ids) in lists.iter_mut().enumerate() {
         if let Some(id) = ids.next() {
-            heap.push(Reverse((Kept { score: score(id), id }, list)));
+            heap.push(Reverse((
+                Kept {
+                    score: score(id),
+                    id,
+                },
+                list,
+            )));
         }
     }
     let mut out = Vec::with_capacity(n.min(256));
     while out.len() < n {
-        let Some(Reverse((kept, list))) = heap.pop() else { break };
+        let Some(Reverse((kept, list))) = heap.pop() else {
+            break;
+        };
         out.push(kept.id);
         if let Some(id) = lists[list].next() {
-            heap.push(Reverse((Kept { score: score(id), id }, list)));
+            heap.push(Reverse((
+                Kept {
+                    score: score(id),
+                    id,
+                },
+                list,
+            )));
         }
     }
     out
@@ -124,7 +145,8 @@ mod tests {
                 let mut stream = Vec::new();
                 for id in 0..400 {
                     // Many ties, with scores around the middle and edges.
-                    let score = ((id * 37 + shift * 11) % 17) as i32 - 5 + if id % 53 == 0 { 127 } else { 0 };
+                    let score = ((id * 37 + shift * 11) % 17) as i32 - 5
+                        + if id % 53 == 0 { 127 } else { 0 };
                     stream.push((id, score));
                 }
                 let mut best = Best::new(n);

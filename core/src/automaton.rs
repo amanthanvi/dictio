@@ -32,7 +32,10 @@ pub struct TypoState {
 impl<'a> Typo<'a> {
     pub fn new(word: &'a str, max: u8) -> Self {
         assert!(usize::from(max) <= MAX_EDITS);
-        Typo { word: word.as_bytes(), max }
+        Typo {
+            word: word.as_bytes(),
+            max,
+        }
     }
 
     /// Distance between the word and the text read, or `None` beyond the limit.
@@ -78,7 +81,12 @@ impl Automaton for Typo<'_> {
             Some(length) if length <= self.word.len() => far.min(length as u8),
             _ => far,
         });
-        TypoState { row, previous: [far; BAND], read: 0, last: 0 }
+        TypoState {
+            row,
+            previous: [far; BAND],
+            read: 0,
+            last: 0,
+        }
     }
 
     fn is_match(&self, s: &TypoState) -> bool {
@@ -114,7 +122,12 @@ impl Automaton for Typo<'_> {
             }
             row[n] = d.min(far);
         }
-        TypoState { row, previous: s.row, read, last: byte }
+        TypoState {
+            row,
+            previous: s.row,
+            read,
+            last: byte,
+        }
     }
 }
 
@@ -338,7 +351,9 @@ mod tests {
                 let t = Typo::new(word, max);
                 for text in &texts {
                     // `None` once the search would have given up.
-                    let end = text.bytes().try_fold(t.start(), |s, b| t.can_match(&s).then(|| t.accept(&s, b)));
+                    let end = text
+                        .bytes()
+                        .try_fold(t.start(), |s, b| t.can_match(&s).then(|| t.accept(&s, b)));
                     let found = end.and_then(|s| t.distance(&s)).map(usize::from);
                     let mut state = t.start();
                     let mut shortcut = None;
@@ -359,7 +374,11 @@ mod tests {
                         assert_eq!(shortcut, found, "{word:?} {text:?} within {max}");
                     }
                     let want = plain_distance(word.as_bytes(), text.as_bytes());
-                    assert_eq!(found, Some(want).filter(|&d| d <= max.into()), "{word:?} {text:?} within {max}");
+                    assert_eq!(
+                        found,
+                        Some(want).filter(|&d| d <= max.into()),
+                        "{word:?} {text:?} within {max}"
+                    );
                 }
             }
         }
@@ -370,7 +389,12 @@ mod tests {
         assert!(std::mem::size_of::<TypoState>() <= 16);
         let t = Typo::new("abc", 2);
         let far = t.max + 1;
-        let dead = TypoState { row: [far; BAND], previous: [far; BAND], last: b'x', read: u32::MAX };
+        let dead = TypoState {
+            row: [far; BAND],
+            previous: [far; BAND],
+            last: b'x',
+            read: u32::MAX,
+        };
         let next = t.accept(&dead, b'a');
         assert_eq!(next.read, u32::MAX, "the count does not wrap");
         assert!(!t.can_match(&next));
@@ -411,8 +435,8 @@ mod tests {
             words.extend(next);
         }
         for pattern in [
-            "*a?a", "a?b", "*?a", "?*a", "*a*b", "*?字", "*ð?b", "*?𐌰", "**a**b",
-            "*??a", "a*?b", "?b?*", "a?*?", "*a", "??a",
+            "*a?a", "a?b", "*?a", "?*a", "*a*b", "*?字", "*ð?b", "*?𐌰", "**a**b", "*??a", "a*?b",
+            "?b?*", "a?*?", "*a", "??a",
         ] {
             let glob = Glob::new(pattern).unwrap();
             for word in &words {

@@ -163,7 +163,10 @@ impl<T: Clone> RecordCache<T> {
 }
 
 fn corrupt(what: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, format!("dictionary file: {what}"))
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("dictionary file: {what}"),
+    )
 }
 
 impl Pack {
@@ -198,7 +201,11 @@ impl Pack {
         if header.ids == 0 || ends.iter().any(|e| e.is_none_or(|e| e > map.len())) {
             return Err(corrupt("truncated"));
         }
-        let region = Region { map: map.clone(), start: header.keys.0, end: header.keys.0 + header.keys.1 };
+        let region = Region {
+            map: map.clone(),
+            start: header.keys.0,
+            end: header.keys.0 + header.keys.1,
+        };
         let keys = Map::new(region).map_err(|_| corrupt("bad key index"))?;
         Ok(Pack {
             map,
@@ -281,7 +288,14 @@ impl Pack {
     }
 
     pub fn record(&self, id: u32) -> Option<Record> {
-        if let Some(record) = self.records.lock().unwrap_or_else(|e| e.into_inner()).by_id.get(&id).cloned() {
+        if let Some(record) = self
+            .records
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .by_id
+            .get(&id)
+            .cloned()
+        {
             return Some(record);
         }
         let record = self.read_record(id, |bytes, display_end, preview_end| {
@@ -375,7 +389,8 @@ impl Pack {
             return Some(block);
         }
         // Unpacked without the lock, so that lookups do not wait for each other.
-        let at = |b: usize| self.header.data + u64_at(&self.map, self.header.index + b * 8) as usize;
+        let at =
+            |b: usize| self.header.data + u64_at(&self.map, self.header.index + b * 8) as usize;
         let frame = self.map.get(at(n)..at(n + 1))?;
         let mut size = [0; 4];
         size.copy_from_slice(frame.get(..4)?);
@@ -474,9 +489,17 @@ pub mod write {
         let mut keys = fst::MapBuilder::memory();
         let mut i = 0;
         while i < items.len() {
-            let count = items[i..].iter().take_while(|x| x.key == items[i].key).count();
-            assert!(count < 256, "too many headwords share the key {:?}", items[i].key);
-            keys.insert(&items[i].key, (i as u64) << 8 | count as u64).expect("sorted keys");
+            let count = items[i..]
+                .iter()
+                .take_while(|x| x.key == items[i].key)
+                .count();
+            assert!(
+                count < 256,
+                "too many headwords share the key {:?}",
+                items[i].key
+            );
+            keys.insert(&items[i].key, (i as u64) << 8 | count as u64)
+                .expect("sorted keys");
             i += count;
         }
         let keys = keys.into_inner().expect("in-memory write");
@@ -489,8 +512,15 @@ pub mod write {
 
         let mut out = MAGIC.to_vec();
         for v in [
-            meta_at, meta.len(), keys_at, keys.len(), ranks_at, items.len(), index_at,
-            compressed.len(), data_at,
+            meta_at,
+            meta.len(),
+            keys_at,
+            keys.len(),
+            ranks_at,
+            items.len(),
+            index_at,
+            compressed.len(),
+            data_at,
         ] {
             out.extend((v as u64).to_le_bytes());
         }

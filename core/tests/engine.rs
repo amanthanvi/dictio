@@ -19,8 +19,16 @@ fn pack(block: usize) -> Pack {
         ("catalogue", 60, entry("A list.")),
         ("cats", 75 | ALIAS, redirect("cat", "plural of cat")),
         ("color", 90, entry("Hue.")),
-        ("colour", 80 | ALIAS, redirect("color", "British spelling of color")),
-        ("colours", 70 | ALIAS, redirect("colour", "plural of colour")),
+        (
+            "colour",
+            80 | ALIAS,
+            redirect("color", "British spelling of color"),
+        ),
+        (
+            "colours",
+            70 | ALIAS,
+            redirect("colour", "plural of colour"),
+        ),
         ("definitely", 85, entry("Without doubt.")),
         ("dog", 90, entry("A pet.")),
         ("dog's", 12, entry("Short for dog's dinner.")),
@@ -37,7 +45,11 @@ fn pack(block: usize) -> Pack {
         ("take", 105, entry("To grab.")),
         ("take off", 80, entry("To leave the ground.")),
         ("well-known", 70, entry("Famous.")),
-        ("went", 100 | ALIAS, r#"{"see":[["go","simple past of go"]],"words":[{"parts":[]}]}"#.into()),
+        (
+            "went",
+            100 | ALIAS,
+            r#"{"see":[["go","simple past of go"]],"words":[{"parts":[]}]}"#.into(),
+        ),
         ("&", 20, entry("And.")),
     ];
     let items = words
@@ -79,7 +91,11 @@ fn open_bytes(body: &[u8]) -> Pack {
 }
 
 fn words(p: &Pack, query: &str) -> Vec<String> {
-    p.suggest(query, 10).hits.into_iter().map(|h| h.word).collect()
+    p.suggest(query, 10)
+        .hits
+        .into_iter()
+        .map(|h| h.word)
+        .collect()
 }
 
 fn page(p: &Pack, word: &str, stay: bool) -> Value {
@@ -103,10 +119,22 @@ fn every_record_reads_back_whatever_the_block_size() {
 #[test]
 fn suggestions_put_the_exact_word_first_then_common_ones() {
     let p = pack(200);
-    assert_eq!(words(&p, "cat"), ["cat", "catalogue"], "cats is left out, being a form of cat");
+    assert_eq!(
+        words(&p, "cat"),
+        ["cat", "catalogue"],
+        "cats is left out, being a form of cat"
+    );
     assert_eq!(words(&p, "ca")[..3], ["can't", "cat", "catalogue"]);
-    assert_eq!(words(&p, "cats"), ["cats"], "but it is found when asked for");
-    assert_eq!(words(&p, "col"), ["color"], "colours leads to colour, which leads to color");
+    assert_eq!(
+        words(&p, "cats"),
+        ["cats"],
+        "but it is found when asked for"
+    );
+    assert_eq!(
+        words(&p, "col"),
+        ["color"],
+        "colours leads to colour, which leads to color"
+    );
 }
 
 #[test]
@@ -142,8 +170,16 @@ fn capitals_choose_between_spellings() {
     let p = pack(200);
     assert_eq!(words(&p, "polish"), ["polish", "Polish"]);
     assert_eq!(words(&p, "Polish"), ["Polish", "polish"]);
-    assert_eq!(words(&p, "english"), ["English", "english"], "lowercase typing means the commoner word");
-    assert_eq!(p.resolve("english", false).as_deref(), Some("english"), "but text keeps its capitals");
+    assert_eq!(
+        words(&p, "english"),
+        ["English", "english"],
+        "lowercase typing means the commoner word"
+    );
+    assert_eq!(
+        p.resolve("english", false).as_deref(),
+        Some("english"),
+        "but text keeps its capitals"
+    );
     assert_eq!(page(&p, "english", false)["word"], "english");
 }
 
@@ -159,11 +195,24 @@ fn missing_spellings_are_guessed_but_common_prefixes_are_literal() {
 
 #[test]
 fn a_strong_correction_can_share_a_list_with_rare_completions() {
-    let p = write([("definitely", 91), ("definitlyness", 2), ("definitive", 85), ("definite", 82)]
-        .into_iter().map(|(word, rank)| write::Item {
-            key: key(word), display: word.into(), rank,
-            preview: format!("adjective\tabout {word}"), json: entry("A sense."),
-        }).collect(), 256);
+    let p = write(
+        [
+            ("definitely", 91),
+            ("definitlyness", 2),
+            ("definitive", 85),
+            ("definite", 82),
+        ]
+        .into_iter()
+        .map(|(word, rank)| write::Item {
+            key: key(word),
+            display: word.into(),
+            rank,
+            preview: format!("adjective\tabout {word}"),
+            json: entry("A sense."),
+        })
+        .collect(),
+        256,
+    );
     let found = p.suggest("definitly", 2);
     assert!(found.guess);
     assert_eq!(words(&p, "definitly"), ["definitely", "definitlyness"]);
@@ -177,31 +226,65 @@ fn a_strong_correction_can_share_a_list_with_rare_completions() {
 #[ignore = "needs a built dictionary"]
 fn search_answers_and_spelling_recovery_in_the_real_edition() {
     let p = real();
-    for (query, word) in [("sycology", "psychology"), ("fonetic", "phonetic"), ("nemonik", "mnemonic"),
-        ("alot of", "a lot"), ("alott", "a lot"), ("acommodatoin", "accommodation")] {
+    for (query, word) in [
+        ("sycology", "psychology"),
+        ("fonetic", "phonetic"),
+        ("nemonik", "mnemonic"),
+        ("alot of", "a lot"),
+        ("alott", "a lot"),
+        ("acommodatoin", "accommodation"),
+    ] {
         let result = p.suggest(query, 8);
         assert!(result.guess, "{query}");
         assert_eq!(result.hits[0].word, word, "{query}");
         assert_eq!(result.hits.iter().filter(|h| h.word == word).count(), 1);
     }
-    for (query, word) in [("Segway", "Segway"), ("segway", "segway"), ("saw", "saw"),
-        ("break the i", "break the ice"), ("red herr", "red herring"), ("sycam", "sycamore")] {
+    for (query, word) in [
+        ("Segway", "Segway"),
+        ("segway", "segway"),
+        ("saw", "saw"),
+        ("break the i", "break the ice"),
+        ("red herr", "red herring"),
+        ("sycam", "sycamore"),
+    ] {
         let result = p.suggest(query, 8);
         assert!(!result.guess, "{query}");
         assert_eq!(result.hits[0].word, word, "{query}");
     }
-    for (word, relation, meaning) in [("children", "child", "adulthood"), ("dogs", "dog", "animal"),
-        ("went", "go", "travel"), ("running", "run", "foot"), ("geese", "goose", "bird"),
-        ("definately", "definitely", "doubt")] {
+    for (word, relation, meaning) in [
+        ("children", "child", "adulthood"),
+        ("dogs", "dog", "animal"),
+        ("went", "go", "travel"),
+        ("running", "run", "foot"),
+        ("geese", "goose", "bird"),
+        ("definately", "definitely", "doubt"),
+    ] {
         let hit = p.suggest(word, 1).hits.pop().unwrap();
         assert_eq!(hit.word, word);
-        assert!(hit.pos.contains(relation) && hit.gloss.contains(meaning), "{hit:?}");
+        assert!(
+            hit.pos.contains(relation) && hit.gloss.contains(meaning),
+            "{hit:?}"
+        );
     }
     assert!(p.suggest("leaves", 1).hits[0].gloss.contains(" or "));
-    assert_eq!(p.suggest("decade", 1).hits[0].gloss, "A period of ten years.");
-    assert!(p.suggest("exclamation point", 1).hits[0].gloss.contains("symbol !"));
-    for (word, pair) in [("affect", "effect"), ("principle", "principal"), ("imply", "infer")] {
-        assert!(p.lookalikes(p.spelled(word).unwrap()).contains(&pair.to_string()));
+    assert_eq!(
+        p.suggest("decade", 1).hits[0].gloss,
+        "A period of ten years."
+    );
+    assert!(
+        p.suggest("exclamation point", 1).hits[0]
+            .gloss
+            .contains("symbol !")
+    );
+    for (word, pair) in [
+        ("affect", "effect"),
+        ("principle", "principal"),
+        ("imply", "infer"),
+    ] {
+        assert!(
+            p.lookalikes(p.spelled(word).unwrap())
+                .contains(&pair.to_string())
+        );
     }
 }
 
@@ -304,8 +387,15 @@ fn typo_ranking_keeps_shared_keys_and_prefers_the_same_first_letter() {
     // All are one edit from "cot". A different first letter costs 25 points.
     // "coat" and "Coat" share a key. Equal scores keep dictionary order.
     let words_and_ranks = [
-        ("coat", 90), ("Coat", 83), ("cost", 90), ("cut", 69), ("cat", 85),
-        ("dot", 105), ("hot", 105), ("lot", 70), ("scot", 105),
+        ("coat", 90),
+        ("Coat", 83),
+        ("cost", 90),
+        ("cut", 69),
+        ("cat", 85),
+        ("dot", 105),
+        ("hot", 105),
+        ("lot", 70),
+        ("scot", 105),
     ];
     let items = words_and_ranks.into_iter().map(|(word, rank)| write::Item {
         key: key(word),
@@ -330,15 +420,35 @@ fn patterns_find_words_by_shape() {
     assert_eq!(words(&p, "c?t"), ["cat"]);
     assert_eq!(words(&p, "take *"), ["take off"]);
     assert_eq!(words(&p, "*ly"), ["definitely"]);
-    assert_eq!(words(&p, "cat?"), ["cat"], "a question, with nothing of that shape but its plural");
+    assert_eq!(
+        words(&p, "cat?"),
+        ["cat"],
+        "a question, with nothing of that shape but its plural"
+    );
     assert_eq!(words(&p, "went?")[0], "went");
 }
 
 #[test]
 fn rare_words_fill_the_places_that_forms_leave() {
-    let found = pack(200).suggest("*o*", 11).hits.into_iter().map(|h| h.word).collect::<Vec<_>>();
+    let found = pack(200)
+        .suggest("*o*", 11)
+        .hits
+        .into_iter()
+        .map(|h| h.word)
+        .collect::<Vec<_>>();
     // Twelve common words match, but colour and colours lead to color.
-    let common = ["go", "one", "color", "dog", "take off", "polish", "well-known", "one's", "catalogue", "Polish"];
+    let common = [
+        "go",
+        "one",
+        "color",
+        "dog",
+        "take off",
+        "polish",
+        "well-known",
+        "one's",
+        "catalogue",
+        "Polish",
+    ];
     assert_eq!(found[..10], common);
     assert_eq!(found[10..], ["dog's dinner"]);
 }
@@ -357,12 +467,26 @@ fn crowded_items() -> Vec<write::Item> {
         seed ^= seed << 5;
         seed as usize % n
     };
-    let parts = ["a", "b", "ba", "an", "olo", "gy", "ð", "字", "s", "o", " ", "ing"];
+    let parts = [
+        "a", "b", "ba", "an", "olo", "gy", "ð", "字", "s", "o", " ", "ing",
+    ];
     let mut words: Vec<String> = (0..4_000)
-        .map(|_| (0..=random(5)).map(|_| parts[random(parts.len())]).collect::<String>().trim().to_owned())
+        .map(|_| {
+            (0..=random(5))
+                .map(|_| parts[random(parts.len())])
+                .collect::<String>()
+                .trim()
+                .to_owned()
+        })
         .filter(|w| !w.is_empty())
         .collect();
-    words.extend(words.iter().step_by(9).map(|w| w.to_uppercase()).collect::<Vec<_>>());
+    words.extend(
+        words
+            .iter()
+            .step_by(9)
+            .map(|w| w.to_uppercase())
+            .collect::<Vec<_>>(),
+    );
     words.sort();
     words.dedup();
     let items = words.iter().enumerate().map(|(i, w)| {
@@ -374,7 +498,11 @@ fn crowded_items() -> Vec<write::Item> {
             rank: random(90) as u8 | if form { ALIAS } else { 0 },
             display: w.clone(),
             preview: format!("noun\tabout {w}"),
-            json: if form { redirect(base, "form") } else { entry("A word.") },
+            json: if form {
+                redirect(base, "form")
+            } else {
+                entry("A word.")
+            },
         }
     });
     items.collect()
@@ -578,12 +706,29 @@ fn indexed_patterns_match_plain_walks_across_groups_and_rank_cutoffs() {
     let indexed = open_bytes(&bytes);
     assert!(indexed.has_mobile_index());
     for pattern in [
-        "*st*", "*e*", "*e*z*", "*qz*", "*q?*", "*qua*", "*a?b*", "*字*", "*éqz*", "w*ing",
-        "w001*st", "w**t", "*test", "*?test", "?*test", "*st", "*0????test", "*1????test",
+        "*st*",
+        "*e*",
+        "*e*z*",
+        "*qz*",
+        "*q?*",
+        "*qua*",
+        "*a?b*",
+        "*字*",
+        "*éqz*",
+        "w*ing",
+        "w001*st",
+        "w**t",
+        "*test",
+        "*?test",
+        "?*test",
+        "*st",
+        "*0????test",
+        "*1????test",
         "*w?????test",
         "*z?????test",
         "*字?????test",
-        "*z*test", "*t*t*",
+        "*z*test",
+        "*t*t*",
     ] {
         for limit in [1, 40, 128] {
             let expected = base.suggest(pattern, limit);
@@ -599,7 +744,14 @@ fn indexed_patterns_match_plain_walks_across_groups_and_rank_cutoffs() {
 
 #[test]
 fn suffix_buckets_keep_terminals_and_filter_longer_endings() {
-    let mut words = vec!["a".to_owned(), "ba".into(), "BA".into(), "aba".into(), "字".into(), "a字".into()];
+    let mut words = vec![
+        "a".to_owned(),
+        "ba".into(),
+        "BA".into(),
+        "aba".into(),
+        "字".into(),
+        "a字".into(),
+    ];
     let long = "z".repeat(65);
     for i in 0..1100 {
         words.push(format!("record{i:04}ba"));
@@ -609,13 +761,17 @@ fn suffix_buckets_keep_terminals_and_filter_longer_endings() {
             words.push(format!("record{i:04}za"));
         }
     }
-    let items = words.into_iter().enumerate().map(|(i, display)| write::Item {
-        key: key(&display),
-        rank: (i % 60) as u8,
-        display,
-        preview: "noun\tword".into(),
-        json: entry("Word."),
-    }).collect();
+    let items = words
+        .into_iter()
+        .enumerate()
+        .map(|(i, display)| write::Item {
+            key: key(&display),
+            rank: (i % 60) as u8,
+            display,
+            preview: "noun\tword".into(),
+            json: entry("Word."),
+        })
+        .collect();
     let mut bytes = write_bytes(items, 2048);
     let plain = open_bytes(&bytes);
     bytes.extend(plain.mobile_index().unwrap());
@@ -623,12 +779,39 @@ fn suffix_buckets_keep_terminals_and_filter_longer_endings() {
     assert!(app.has_mobile_index());
     let longest = format!("*{}", &long[..60]);
     for pattern in [
-        "*a", "*ba", "*?ba", "?*ba", "*aba", "*za", "*1za", "*876ba", "?*字", "*xyz字", "r*7?ba",
-        "*unlistedba", "*a?a", "*b?a", "*??a", "*?z?", "*?a字", "*字?a", "*?字", "*?b?a",
-        "*9?ba", "*1??ba", "*z??zz", "record?*a", "r*?b?", &longest,
+        "*a",
+        "*ba",
+        "*?ba",
+        "?*ba",
+        "*aba",
+        "*za",
+        "*1za",
+        "*876ba",
+        "?*字",
+        "*xyz字",
+        "r*7?ba",
+        "*unlistedba",
+        "*a?a",
+        "*b?a",
+        "*??a",
+        "*?z?",
+        "*?a字",
+        "*字?a",
+        "*?字",
+        "*?b?a",
+        "*9?ba",
+        "*1??ba",
+        "*z??zz",
+        "record?*a",
+        "r*?b?",
+        &longest,
     ] {
         for limit in [1, 40, 2000] {
-            assert_eq!(app.suggest(pattern, limit), plain.suggest(pattern, limit), "{pattern} {limit}");
+            assert_eq!(
+                app.suggest(pattern, limit),
+                plain.suggest(pattern, limit),
+                "{pattern} {limit}"
+            );
         }
     }
 }
@@ -667,24 +850,37 @@ fn matches_by_hand(p: &Pack, pattern: &str, limit: usize) -> Vec<String> {
         match pattern.split_first() {
             None => text.is_empty(),
             Some(('*', rest)) => (0..=text.len()).any(|n| fits(rest, &text[n..])),
-            Some((p, rest)) => text.split_first().is_some_and(|(t, text)| (*p == '?' || p == t) && fits(rest, text)),
+            Some((p, rest)) => text
+                .split_first()
+                .is_some_and(|(t, text)| (*p == '?' || p == t) && fits(rest, text)),
         }
     }
     let pattern: Vec<char> = pattern.chars().collect();
-    let score = |id: u32| i32::from(p.ranks()[id as usize] & !ALIAS) - if p.is_alias(id) { 30 } else { 0 };
+    let score =
+        |id: u32| i32::from(p.ranks()[id as usize] & !ALIAS) - if p.is_alias(id) { 30 } else { 0 };
     let first = |id: u32| {
         let json: Value = serde_json::from_str(p.record(id).unwrap().json()).unwrap();
         json["see"][0][0].as_str().map(str::to_owned)
     };
     let mut ids: Vec<u32> = (0..p.len())
-        .filter(|&id| fits(&pattern, &key(p.record(id).unwrap().display()).chars().collect::<Vec<_>>()))
+        .filter(|&id| {
+            fits(
+                &pattern,
+                &key(p.record(id).unwrap().display())
+                    .chars()
+                    .collect::<Vec<_>>(),
+            )
+        })
         .collect();
     ids.sort_by_key(|&id| (-score(id), id));
     let mut found: Vec<String> = Vec::new();
     for id in ids.into_iter().take(limit * 2) {
         let (mut bases, mut next) = (Vec::new(), first(id).filter(|_| p.is_alias(id)));
         while let Some(base) = next.filter(|b| bases.len() < 3 && !bases.contains(b)) {
-            next = p.spelled(&base).filter(|&id| p.is_alias(id)).and_then(first);
+            next = p
+                .spelled(&base)
+                .filter(|&id| p.is_alias(id))
+                .and_then(first);
             bases.push(base);
         }
         if found.len() < limit && !bases.iter().any(|b| found.contains(b)) {
@@ -722,7 +918,12 @@ fn patterns_find_exactly_what_a_full_reading_would() {
         "*?ing",
     ] {
         for limit in [1, 4, 15, 40, 150, 5_000] {
-            let found: Vec<String> = p.suggest(pattern, limit).hits.into_iter().map(|h| h.word).collect();
+            let found: Vec<String> = p
+                .suggest(pattern, limit)
+                .hits
+                .into_iter()
+                .map(|h| h.word)
+                .collect();
             let expected = matches_by_hand(&p, pattern, limit);
             assert!(!expected.is_empty(), "{pattern} tests nothing");
             assert_eq!(found, expected, "{pattern} up to {limit}");
@@ -733,7 +934,9 @@ fn patterns_find_exactly_what_a_full_reading_would() {
 #[test]
 fn lookups_at_the_same_time_do_not_disturb_each_other() {
     let p = crowded();
-    let queries = ["a", "b", "an", "olo", "*ing", "*gy", "s?*", "ologyx", "basn", "oo"];
+    let queries = [
+        "a", "b", "an", "olo", "*ing", "*gy", "s?*", "ologyx", "basn", "oo",
+    ];
     let answers = |p: &Pack| queries.map(|q| p.suggest(q, 40));
     let alone = answers(&p);
     std::thread::scope(|scope| {
@@ -746,7 +949,19 @@ fn lookups_at_the_same_time_do_not_disturb_each_other() {
 #[test]
 fn odd_queries_are_harmless() {
     let p = pack(200);
-    for q in ["", " ", "*", "?", "\0", "é", "🙂", &"𐌰".repeat(80), &"字".repeat(80), &"a".repeat(5000), &"*a".repeat(200)] {
+    for q in [
+        "",
+        " ",
+        "*",
+        "?",
+        "\0",
+        "é",
+        "🙂",
+        &"𐌰".repeat(80),
+        &"字".repeat(80),
+        &"a".repeat(5000),
+        &"*a".repeat(200),
+    ] {
         p.suggest(q, 10);
         p.resolve(q, true);
         p.page(q, false);
@@ -757,8 +972,8 @@ fn odd_queries_are_harmless() {
 /// Release builds abort on a panic, so no text from the outside may cause one.
 fn hammer(p: &Pack, rounds: u32) {
     let pieces = [
-        "a", "e", "ca", "run", "Z", "é", "e\u{301}", "ß", "İ", "字", "𐌰", "🙂", "*", "?", "'", "’", "-", ".", " ", "\n", "\0", "\u{200d}",
-        "\u{ad}", "9", "'s", "http://", "“",
+        "a", "e", "ca", "run", "Z", "é", "e\u{301}", "ß", "İ", "字", "𐌰", "🙂", "*", "?", "'", "’",
+        "-", ".", " ", "\n", "\0", "\u{200d}", "\u{ad}", "9", "'s", "http://", "“",
     ];
     let mut seed = 7u32;
     let mut random = |n: usize| {
@@ -769,9 +984,15 @@ fn hammer(p: &Pack, rounds: u32) {
     };
     for _ in 0..rounds {
         let length = [3, 12, 90][random(3)];
-        let text: String = (0..random(length)).map(|_| pieces[random(pieces.len())]).collect();
+        let text: String = (0..random(length))
+            .map(|_| pieces[random(pieces.len())])
+            .collect();
         for hit in p.suggest(&text, 5).hits {
-            assert!(p.page(&hit.word, false).is_some(), "{} does not open", hit.word);
+            assert!(
+                p.page(&hit.word, false).is_some(),
+                "{} does not open",
+                hit.word
+            );
         }
         p.resolve(&text, true);
         p.resolve(&text, false);
@@ -819,26 +1040,49 @@ fn every_entry_of_the_real_dictionary_opens() {
             let word = record.display();
             let entry: Value = serde_json::from_str(record.json()).unwrap();
             let blank = |v: &Value| v.as_array().is_none_or(|a| a.is_empty());
-            let links = entry["see"].as_array().into_iter().chain(entry["also"].as_array()).flatten();
-            let dangling = links.map(|l| l[0].as_str().unwrap()).find(|to| p.spelled(to).is_none());
+            let links = entry["see"]
+                .as_array()
+                .into_iter()
+                .chain(entry["also"].as_array())
+                .flatten();
+            let dangling = links
+                .map(|l| l[0].as_str().unwrap())
+                .find(|to| p.spelled(to).is_none());
             let shown = entry["words"].as_array().is_some_and(|w| {
                 w.iter().all(|h| {
                     h["parts"].as_array().unwrap().iter().all(|part| {
-                        part["senses"].as_array().unwrap().iter().any(|s| s["more"].is_null())
+                        part["senses"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|s| s["more"].is_null())
                     })
                 })
             });
             match () {
-                _ if p.spelled(word).is_none() => Some(format!("{word}: not found by its own spelling")),
-                _ if dangling.is_some() => Some(format!("{word}: leads to {dangling:?}, which is missing")),
+                _ if p.spelled(word).is_none() => {
+                    Some(format!("{word}: not found by its own spelling"))
+                }
+                _ if dangling.is_some() => {
+                    Some(format!("{word}: leads to {dangling:?}, which is missing"))
+                }
                 _ if record.preview().trim().is_empty() => Some(format!("{word}: blank in lists")),
-                _ if blank(&entry["see"]) && !shown => Some(format!("{word}: a part of speech with nothing shown")),
-                _ if p.is_alias(id) == blank(&entry["see"]) => Some(format!("{word}: wrongly marked as a form")),
+                _ if blank(&entry["see"]) && !shown => {
+                    Some(format!("{word}: a part of speech with nothing shown"))
+                }
+                _ if p.is_alias(id) == blank(&entry["see"]) => {
+                    Some(format!("{word}: wrongly marked as a form"))
+                }
                 _ => None,
             }
         })
         .collect();
-    assert!(faults.is_empty(), "{} faults, such as {:#?}", faults.len(), &faults[..faults.len().min(30)]);
+    assert!(
+        faults.is_empty(),
+        "{} faults, such as {:#?}",
+        faults.len(),
+        &faults[..faults.len().min(30)]
+    );
 }
 
 #[test]
@@ -857,7 +1101,10 @@ fn a_form_opens_its_base_word_and_says_so() {
 
     assert_eq!(page(&p, "went", true)["word"], "went");
     assert!(page(&p, "cat", false).get("via").is_none());
-    assert!(p.page("CAT", false).is_none(), "pages are asked for by exact spelling");
+    assert!(
+        p.page("CAT", false).is_none(),
+        "pages are asked for by exact spelling"
+    );
 }
 
 #[test]
@@ -873,7 +1120,11 @@ fn selected_text_finds_its_word() {
     assert_eq!(find("CAN’T", false).as_deref(), Some("can't"));
     assert_eq!(find("Set", false).as_deref(), Some("Set"));
     assert_eq!(find("Set", true).as_deref(), Some("set"));
-    assert_eq!(find("English", true).as_deref(), Some("English"), "nobody means the billiards term");
+    assert_eq!(
+        find("English", true).as_deref(),
+        Some("English"),
+        "nobody means the billiards term"
+    );
     assert_eq!(find("Take Off", true).as_deref(), Some("take off"));
     assert_eq!(find("Polish", true).as_deref(), Some("polish"));
     assert_eq!(find("cat-like", false).as_deref(), Some("cat"));
@@ -884,15 +1135,25 @@ fn selected_text_finds_its_word() {
 #[test]
 fn saved_words_are_matched_by_exact_spelling() {
     let p = pack(200);
-    let rows: Vec<String> = p.rows("Polish\ngone from this edition\ncat\nCAT".lines()).into_iter().map(|h| h.word).collect();
+    let rows: Vec<String> = p
+        .rows("Polish\ngone from this edition\ncat\nCAT".lines())
+        .into_iter()
+        .map(|h| h.word)
+        .collect();
     assert_eq!(rows, ["Polish", "cat"]);
 }
 
 #[test]
 fn a_page_names_words_that_look_the_same() {
     let p = pack(200);
-    assert_eq!(page(&p, "polish", false)["lookalikes"], serde_json::json!(["Polish"]));
-    assert_eq!(page(&p, "Set", false)["lookalikes"], serde_json::json!(["set"]));
+    assert_eq!(
+        page(&p, "polish", false)["lookalikes"],
+        serde_json::json!(["Polish"])
+    );
+    assert_eq!(
+        page(&p, "Set", false)["lookalikes"],
+        serde_json::json!(["set"])
+    );
     assert!(page(&p, "cat", false).get("lookalikes").is_none());
 }
 
@@ -901,13 +1162,20 @@ fn neighbours_are_the_alphabetical_ones() {
     let p = pack(200);
     let cat = page(&p, "cat", false);
     assert_eq!(cat["before"], serde_json::json!(["café", "can't"]));
-    assert_eq!(cat["after"], serde_json::json!(["catalogue", "color", "definitely"]));
+    assert_eq!(
+        cat["after"],
+        serde_json::json!(["catalogue", "color", "definitely"])
+    );
 }
 
 #[test]
 fn damaged_files_are_refused() {
     use std::io::Write;
-    for bytes in [vec![0u8; 500], b"DICTIO01".to_vec(), [b"DICTIO01".to_vec(), vec![0xFF; 200]].concat()] {
+    for bytes in [
+        vec![0u8; 500],
+        b"DICTIO01".to_vec(),
+        [b"DICTIO01".to_vec(), vec![0xFF; 200]].concat(),
+    ] {
         let mut f = tempfile::tempfile().unwrap();
         f.write_all(&bytes).unwrap();
         assert!(Pack::open(&f, 0, bytes.len()).is_err());
@@ -926,6 +1194,9 @@ fn record_cache_eviction_keeps_records_exact() {
     assert!(saved.len() > 2_048, "enough records to turn the cache over");
     for (id, display, preview, json) in &saved {
         let r = p.record(*id).unwrap();
-        assert_eq!((r.display(), r.preview(), r.json()), (display.as_str(), preview.as_str(), json.as_str()));
+        assert_eq!(
+            (r.display(), r.preview(), r.json()),
+            (display.as_str(), preview.as_str(), json.as_str())
+        );
     }
 }

@@ -33,8 +33,17 @@ const MINOR: &[&str] = &[
 ];
 
 /// Labelled when shown, but never the first thing an unrelated lookup meets.
-const ASIDE: &[&str] =
-    &["slang", "vulgar", "slur", "offensive", "derogatory", "pejorative", "taboo", "ethnic", "regional"];
+const ASIDE: &[&str] = &[
+    "slang",
+    "vulgar",
+    "slur",
+    "offensive",
+    "derogatory",
+    "pejorative",
+    "taboo",
+    "ethnic",
+    "regional",
+];
 
 /// Wiktextract writes places with a capital. A meaning known only in some other
 /// place, such as Bermuda, is an aside.
@@ -124,7 +133,9 @@ fn grim(text: &str) -> bool {
         "tortured",
         "whore",
     ];
-    text.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| WORDS.contains(&w))
+    text.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|w| WORDS.contains(&w))
 }
 
 const CRUDE: &[&str] = &["vulgar", "slur", "offensive", "derogatory", "ethnic"];
@@ -133,10 +144,18 @@ const CRUDE: &[&str] = &["vulgar", "slur", "offensive", "derogatory", "ethnic"];
 /// files most phrases that would be a surprise under "polish".
 pub fn crude(raws: &[Raw]) -> bool {
     let crude = |s: &RawSense| {
-        let gloss = s.glosses.last().map(|g| g.to_lowercase()).unwrap_or_default();
+        let gloss = s
+            .glosses
+            .last()
+            .map(|g| g.to_lowercase())
+            .unwrap_or_default();
         s.tags.iter().any(|t| CRUDE.contains(&t.as_str()))
-            || ["masturbat", "sexual", "penis", "vagina", "ejaculat"].iter().any(|w| gloss.contains(w))
-                && s.tags.iter().any(|t| ["slang", "euphemistic", "idiomatic", "humorous"].contains(&t.as_str()))
+            || ["masturbat", "sexual", "penis", "vagina", "ejaculat"]
+                .iter()
+                .any(|w| gloss.contains(w))
+                && s.tags.iter().any(|t| {
+                    ["slang", "euphemistic", "idiomatic", "humorous"].contains(&t.as_str())
+                })
     };
     let senses: Vec<bool> = raws.iter().flat_map(|r| &r.senses).map(crude).collect();
     // One slang use of "AIDS" does not make it a crude word.
@@ -156,7 +175,10 @@ pub struct Context<'a> {
 
 /// Builds an entry from all records that share a spelling.
 pub fn entry(word: &str, raws: &[Raw], context: &Context) -> Entry {
-    let mut out = Entry { crude: crude(raws), ..Entry::default() };
+    let mut out = Entry {
+        crude: crude(raws),
+        ..Entry::default()
+    };
     let mut current: Option<String> = None;
 
     for raw in raws {
@@ -170,14 +192,25 @@ pub fn entry(word: &str, raws: &[Raw], context: &Context) -> Entry {
         fold(&mut senses);
         let part = Part {
             pos: pos_name(&raw.pos).to_owned(),
-            forms: inflections(word, &raw.forms).into_iter().map(|(f, _)| f).filter(|f| !periphrastic(f)).collect(),
+            forms: inflections(word, &raw.forms)
+                .into_iter()
+                .map(|(f, _)| f)
+                .filter(|f| !periphrastic(f))
+                .collect(),
             ipa: pronunciations(&raw.sounds),
             groups: groups(word, raw, &senses, context),
             senses,
         };
-        let number = raw.etymology_number.as_ref().map(|n| n.to_string()).unwrap_or_default();
+        let number = raw
+            .etymology_number
+            .as_ref()
+            .map(|n| n.to_string())
+            .unwrap_or_default();
         if current.as_ref() != Some(&number) || out.words.is_empty() {
-            out.words.push(Homograph { origin: origin(word, &raw.etymology_text), parts: Vec::new() });
+            out.words.push(Homograph {
+                origin: origin(word, &raw.etymology_text),
+                parts: Vec::new(),
+            });
             current = Some(number);
         }
         let home = out.words.last_mut().unwrap();
@@ -197,7 +230,12 @@ pub fn entry(word: &str, raws: &[Raw], context: &Context) -> Entry {
     // Everyday homographs first, and *a* the article before A the letter. The
     // sort is stable, so ties keep their order.
     out.words.sort_by_key(|h| {
-        let best = h.parts.iter().flat_map(|p| &p.senses).map(|s| s.standing).min();
+        let best = h
+            .parts
+            .iter()
+            .flat_map(|p| &p.senses)
+            .map(|s| s.standing)
+            .min();
         (best, h.parts[0].pos == "letter")
     });
     lead_with_chosen(word, &mut out.words);
@@ -213,11 +251,17 @@ pub fn entry(word: &str, raws: &[Raw], context: &Context) -> Entry {
 /// Applies `first.txt`, the list of entries whose first meaning is chosen by hand.
 fn lead_with_chosen(word: &str, words: &mut [Homograph]) {
     static CHOSEN: LazyLock<HashMap<&str, (&str, &str)>> = LazyLock::new(|| {
-        let lines = include_str!("../first.txt").lines().filter(|l| !l.starts_with('#'));
+        let lines = include_str!("../first.txt")
+            .lines()
+            .filter(|l| !l.starts_with('#'));
         lines
             .map(|l| {
                 let mut fields = l.split('|').map(str::trim);
-                let mut next = || fields.next().unwrap_or_else(|| panic!("first.txt: incomplete line {l:?}"));
+                let mut next = || {
+                    fields
+                        .next()
+                        .unwrap_or_else(|| panic!("first.txt: incomplete line {l:?}"))
+                };
                 (next(), (next(), next()))
             })
             .collect()
@@ -228,7 +272,11 @@ fn lead_with_chosen(word: &str, words: &mut [Homograph]) {
     for h in 0..words.len() {
         for p in 0..words[h].parts.len() {
             let part = &mut words[h].parts[p];
-            let Some(s) = part.senses.iter().position(|s| s.gloss.starts_with(start)).filter(|_| part.pos == pos)
+            let Some(s) = part
+                .senses
+                .iter()
+                .position(|s| s.gloss.starts_with(start))
+                .filter(|_| part.pos == pos)
             else {
                 continue;
             };
@@ -239,7 +287,10 @@ fn lead_with_chosen(word: &str, words: &mut [Homograph]) {
                 let sub = &mut part.senses[s].sub;
                 let railway = sub
                     .iter()
-                    .position(|v| v.gloss.starts_with("A mechanical (originally steam-powered"))
+                    .position(|v| {
+                        v.gloss
+                            .starts_with("A mechanical (originally steam-powered")
+                    })
                     .expect("check the railway sense of train");
                 sub[railway].standing = Standing::Everyday;
                 sub[..=railway].rotate_right(1);
@@ -331,10 +382,18 @@ fn relation(gloss: &str) -> Option<(Relation, &str)> {
         "zealand",
     ];
     let (before, base) = gloss.split_once(" of ")?;
-    let words: Vec<String> =
-        before.to_lowercase().split([' ', ',']).filter(|w| !w.is_empty()).map(str::to_owned).collect();
+    let words: Vec<String> = before
+        .to_lowercase()
+        .split([' ', ','])
+        .filter(|w| !w.is_empty())
+        .map(str::to_owned)
+        .collect();
     let has = |list: &[&str]| words.iter().any(|w| list.contains(&w.as_str()));
-    let known = |w: &String| [INFLECTION, VARIANT, MISSPELLING, FILLER].iter().any(|l| l.contains(&w.as_str()));
+    let known = |w: &String| {
+        [INFLECTION, VARIANT, MISSPELLING, FILLER]
+            .iter()
+            .any(|l| l.contains(&w.as_str()))
+    };
     // "Form of growth" is a definition. "Dated form of" is not.
     if !words.iter().all(known) || before.eq_ignore_ascii_case("form") {
         return None;
@@ -353,22 +412,32 @@ fn relation(gloss: &str) -> Option<(Relation, &str)> {
 fn redirects(word: &str, entry: &Entry, context: &Context) -> Vec<(String, String)> {
     let zipf = context.zipf;
     let senses = || {
-        entry.words.iter().flat_map(|h| &h.parts).flat_map(|p| &p.senses).flat_map(|s| std::iter::once(s).chain(&s.sub))
+        entry
+            .words
+            .iter()
+            .flat_map(|h| &h.parts)
+            .flat_map(|p| &p.senses)
+            .flat_map(|s| std::iter::once(s).chain(&s.sub))
     };
     // A page that opens with "plural of mouse" is about that, even if someone
     // somewhere also uses "mice" as a verb. The same goes for a misspelling of
     // a much commoner word.
     let first = entry.words.first().and_then(|h| h.parts.first());
     let opens_as_form = first.is_some_and(|p| p.senses.iter().all(|s| !s.to.is_empty()));
-    let misspelt = senses().any(|s| kind(s) == Some(Relation::Misspelling) && zipf(&s.to) >= zipf(word) + 1.0);
+    let misspelt =
+        senses().any(|s| kind(s) == Some(Relation::Misspelling) && zipf(&s.to) >= zipf(word) + 1.0);
     // Places are not always tagged, but they are capitalised in the label.
-    let local = |s: &Sense| s.standing >= Standing::Aside || s.label.starts_with(|c: char| c.is_uppercase());
-    let ignorable = |s: &Sense| s.standing == Standing::Minor || (opens_as_form || misspelt) && local(s);
+    let local = |s: &Sense| {
+        s.standing >= Standing::Aside || s.label.starts_with(|c: char| c.is_uppercase())
+    };
+    let ignorable =
+        |s: &Sense| s.standing == Standing::Minor || (opens_as_form || misspelt) && local(s);
 
     let mut see: Vec<&Sense> = Vec::new();
     let mut defines = false;
     for s in senses() {
-        let placed = s.standing == Standing::Aside || s.label.starts_with(|c: char| c.is_uppercase());
+        let placed =
+            s.standing == Standing::Aside || s.label.starts_with(|c: char| c.is_uppercase());
         defines |= s.to.is_empty() && s.sub.is_empty() && relation(&s.gloss).is_none() && !placed;
         if !s.to.is_empty() {
             if !see.iter().any(|x| x.to == s.to) {
@@ -381,13 +450,23 @@ fn redirects(word: &str, entry: &Entry, context: &Context) -> Vec<(String, Strin
     // *sooth* means "truth" and *forth* means "forward". That one was once a
     // spelling of *soothe*, and the other is a slip for *fourth*, is no reason
     // to show those instead.
-    if defines && see.iter().all(|s| kind(s) != Some(Relation::Inflection) && s.standing == Standing::Minor) {
+    if defines
+        && see
+            .iter()
+            .all(|s| kind(s) != Some(Relation::Inflection) && s.standing == Standing::Minor)
+    {
         return Vec::new();
     }
     // *hath* is a form of *have* before it is a variant of *hauth*, and
     // *imagines* belongs to *imagine* before *imago*.
     let commonest = see.iter().map(|s| zipf(&s.to)).fold(0.0, f32::max);
-    see.sort_by_key(|s| (kind(s) == Some(Relation::Variant), zipf(&s.to) < commonest - 1.5, s.standing));
+    see.sort_by_key(|s| {
+        (
+            kind(s) == Some(Relation::Variant),
+            zipf(&s.to) < commonest - 1.5,
+            s.standing,
+        )
+    });
     see.truncate(4);
     see.into_iter().map(link).collect()
 }
@@ -395,8 +474,9 @@ fn redirects(word: &str, entry: &Entry, context: &Context) -> Vec<(String, Strin
 /// Base words worth pointing out at the top, because the meanings that name
 /// them come further down the page.
 fn also(word: &str, entry: &Entry, context: &Context) -> Vec<(String, String)> {
-    let likelier =
-        |s: &Sense| kind(s) == Some(Relation::Misspelling) && (context.zipf)(&s.to) > (context.zipf)(word) + 0.3;
+    let likelier = |s: &Sense| {
+        kind(s) == Some(Relation::Misspelling) && (context.zipf)(&s.to) > (context.zipf)(word) + 0.3
+    };
     let mut out: Vec<(String, String)> = Vec::new();
     for (n, part) in entry.words.iter().flat_map(|h| &h.parts).enumerate() {
         for s in part.senses.iter().filter(|s| !s.to.is_empty()) {
@@ -411,16 +491,32 @@ fn also(word: &str, entry: &Entry, context: &Context) -> Vec<(String, String)> {
 }
 
 fn kind(s: &Sense) -> Option<Relation> {
-    relation(&s.gloss).filter(|_| !s.to.is_empty()).map(|(kind, _)| kind)
+    relation(&s.gloss)
+        .filter(|_| !s.to.is_empty())
+        .map(|(kind, _)| kind)
 }
 
 /// The base word and the relation in words, to be read mid-sentence.
 fn link(s: &Sense) -> (String, String) {
     let text = s.gloss.trim_end_matches(['.', ':', ' ']);
     let first = text.split([' ', ',']).next().unwrap_or_default();
-    let place =
-        ["US", "UK", "British", "Commonwealth", "Non-Oxford", "Early", "American", "Irish", "Canadian", "Australian"];
-    if place.contains(&first) { (s.to.clone(), text.to_owned()) } else { (s.to.clone(), uncapitalised(text)) }
+    let place = [
+        "US",
+        "UK",
+        "British",
+        "Commonwealth",
+        "Non-Oxford",
+        "Early",
+        "American",
+        "Irish",
+        "Canadian",
+        "Australian",
+    ];
+    if place.contains(&first) {
+        (s.to.clone(), text.to_owned())
+    } else {
+        (s.to.clone(), uncapitalised(text))
+    }
 }
 
 /// A page that only says how else a word is spelled.
@@ -434,8 +530,13 @@ pub struct Variant {
 pub fn variant(entry: &Entry) -> Option<Variant> {
     let (base, text) = entry.see.first()?;
     let (kind, rest) = relation(text)?;
-    let dated = ["obsolete", "archaic", "dated", "rare", "uncommon"].iter().any(|w| text.starts_with(w));
-    (kind != Relation::Inflection).then(|| Variant { base: base.clone(), narrow: dated || rest.contains('(') })
+    let dated = ["obsolete", "archaic", "dated", "rare", "uncommon"]
+        .iter()
+        .any(|w| text.starts_with(w));
+    (kind != Relation::Inflection).then(|| Variant {
+        base: base.clone(),
+        narrow: dated || rest.contains('('),
+    })
 }
 
 pub fn is_inflection(gloss: &str) -> bool {
@@ -444,7 +545,10 @@ pub fn is_inflection(gloss: &str) -> bool {
 
 fn uncapitalised(text: &str) -> String {
     let mut chars = text.chars();
-    chars.next().map(|c| c.to_lowercase().chain(chars).collect()).unwrap_or_default()
+    chars
+        .next()
+        .map(|c| c.to_lowercase().chain(chars).collect())
+        .unwrap_or_default()
 }
 
 fn gloss(raw: &RawSense) -> Option<&String> {
@@ -453,23 +557,44 @@ fn gloss(raw: &RawSense) -> Option<&String> {
 
 /// Some pages exist only to hold translations and define nothing.
 pub fn defines_something(page: &[Raw]) -> bool {
-    page.iter().flat_map(|r| &r.senses).any(|s| gloss(s).is_some())
+    page.iter()
+        .flat_map(|r| &r.senses)
+        .any(|s| gloss(s).is_some())
 }
 
 fn add_sense(list: &mut Vec<Sense>, word: &str, raw: &RawSense, context: &Context) {
     let Some(last) = gloss(raw) else { return };
-    let mut sense = Sense { label: label(raw), gloss: tidy(last), standing: standing(&raw.tags), ..Sense::default() };
+    let mut sense = Sense {
+        label: label(raw),
+        gloss: tidy(last),
+        standing: standing(&raw.tags),
+        ..Sense::default()
+    };
 
     // Abbreviations keep their own page: the expansion is their meaning.
-    let expands = ["abbreviation", "initialism", "acronym", "ellipsis", "clipping", "contraction"];
+    let expands = [
+        "abbreviation",
+        "initialism",
+        "acronym",
+        "ellipsis",
+        "clipping",
+        "contraction",
+    ];
     if !raw.tags.iter().any(|t| expands.contains(&t.as_str()))
         && let Some((kind, base)) = relation(&sense.gloss)
     {
         // Some spellings are only linked in prose: "Commonwealth and
         // Ireland standard spelling of color."
-        let links = raw.form_of.iter().chain(&raw.alt_of).map(|l| l.word.as_str());
+        let links = raw
+            .form_of
+            .iter()
+            .chain(&raw.alt_of)
+            .map(|l| l.word.as_str());
         let prose = Some(base.trim_end_matches('.')).filter(|w| w.split(' ').count() <= 3);
-        let to = links.chain(prose).find_map(|l| target(word, l, context.known)).unwrap_or_default();
+        let to = links
+            .chain(prose)
+            .find_map(|l| target(word, l, context.known))
+            .unwrap_or_default();
         let (own, base) = ((context.zipf)(word), (context.zipf)(&to));
         if kind == Relation::Variant && base + 1.0 < own && !to.eq_ignore_ascii_case(word) {
             // *sooth* may be a variant of *saunth*, but nobody means that.
@@ -498,7 +623,11 @@ fn add_sense(list: &mut Vec<Sense>, word: &str, raw: &RawSense, context: &Contex
             previous.gloss.truncate(parent.len());
         }
         if list.last().is_none_or(|s| s.gloss != parent) {
-            list.push(Sense { gloss: parent, standing: sense.standing, ..Sense::default() });
+            list.push(Sense {
+                gloss: parent,
+                standing: sense.standing,
+                ..Sense::default()
+            });
         }
         let node = list.last_mut().unwrap();
         // A parent stands as high as the best meaning under it.
@@ -510,11 +639,16 @@ fn add_sense(list: &mut Vec<Sense>, word: &str, raw: &RawSense, context: &Contex
 
 /// The headword a "form of" link names, when the dictionary has it.
 fn target(word: &str, link: &str, known: &dyn Fn(&str) -> bool) -> Option<String> {
-    [link, link.split([',', ';', '(']).next()?, link.split(" and ").next()?, link.split(" or ").next()?]
-        .into_iter()
-        .map(str::trim)
-        .find(|t| !t.is_empty() && *t != word && known(t))
-        .map(str::to_owned)
+    [
+        link,
+        link.split([',', ';', '(']).next()?,
+        link.split(" and ").next()?,
+        link.split(" or ").next()?,
+    ]
+    .into_iter()
+    .map(str::trim)
+    .find(|t| !t.is_empty() && *t != word && known(t))
+    .map(str::to_owned)
 }
 
 /// Puts everyday meanings first and marks which ones start hidden.
@@ -686,8 +820,14 @@ fn contains_term(haystack: &str, term: &str) -> bool {
     while let Some(rel) = hay[from..].find(&needle) {
         let start = from + rel;
         let end = start + needle.len();
-        let left_ok = hay[..start].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
-        let right_ok = hay[end..].chars().next().is_none_or(|c| !c.is_alphanumeric());
+        let left_ok = hay[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_alphanumeric());
+        let right_ok = hay[end..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_alphanumeric());
         if left_ok && right_ok {
             return true;
         }
@@ -699,10 +839,18 @@ fn contains_term(haystack: &str, term: &str) -> bool {
 fn tag_covered_in(text: &str, tag: &str) -> bool {
     let matches = |alt: &str| contains_term(text, alt);
     match tag {
-        "US" => ["US", "U.S.", "American", "United States"].into_iter().any(matches),
-        "UK" => ["UK", "U.K.", "British", "Britain"].into_iter().any(matches),
-        "British" => ["British", "Britain", "UK", "U.K."].into_iter().any(matches),
-        "American" => ["American", "US", "U.S.", "United States"].into_iter().any(matches),
+        "US" => ["US", "U.S.", "American", "United States"]
+            .into_iter()
+            .any(matches),
+        "UK" => ["UK", "U.K.", "British", "Britain"]
+            .into_iter()
+            .any(matches),
+        "British" => ["British", "Britain", "UK", "U.K."]
+            .into_iter()
+            .any(matches),
+        "American" => ["American", "US", "U.S.", "United States"]
+            .into_iter()
+            .any(matches),
         "Australia" => matches("Australia") || matches("Australian"),
         "Canada" => matches("Canada") || matches("Canadian"),
         "Ireland" => matches("Ireland") || matches("Irish"),
@@ -729,10 +877,17 @@ fn label(raw: &RawSense) -> String {
     let Some(gloss_text) = raw.glosses.last() else {
         return String::new();
     };
-    let mut parts = raw.raw_glosses.last().map(|full| raw_gloss_label_parts(full, gloss_text)).unwrap_or_default();
+    let mut parts = raw
+        .raw_glosses
+        .last()
+        .map(|full| raw_gloss_label_parts(full, gloss_text))
+        .unwrap_or_default();
 
-    let is_redirect =
-        raw.tags.iter().any(|t| matches!(t.as_str(), "form-of" | "alt-of")) || relation(gloss_text).is_some();
+    let is_redirect = raw
+        .tags
+        .iter()
+        .any(|t| matches!(t.as_str(), "form-of" | "alt-of"))
+        || relation(gloss_text).is_some();
     if is_redirect {
         return dedup_label_parts(parts).join(", ");
     }
@@ -749,7 +904,8 @@ fn label(raw: &RawSense) -> String {
     };
 
     for tag in &raw.tags {
-        let wanted = USAGE_TAGS.contains(&tag.as_str()) || (top_level && REGION_TAGS.contains(&tag.as_str()));
+        let wanted = USAGE_TAGS.contains(&tag.as_str())
+            || (top_level && REGION_TAGS.contains(&tag.as_str()));
         if !wanted {
             continue;
         }
@@ -792,14 +948,37 @@ fn tidy(text: &str) -> String {
 }
 
 fn norm_term(text: &str) -> String {
-    text.trim().replace('_', " ").split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+    text.trim()
+        .replace('_', " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
 }
 
 fn norm_gloss(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut pending_space = false;
     for ch in text.chars() {
-        if ch.is_whitespace() || matches!(ch, '.' | ';' | ',' | ':' | '!' | '?' | '(' | ')' | '[' | ']' | '"' | '\'' | '“' | '”' | '‘' | '’')
+        if ch.is_whitespace()
+            || matches!(
+                ch,
+                '.' | ';'
+                    | ','
+                    | ':'
+                    | '!'
+                    | '?'
+                    | '('
+                    | ')'
+                    | '['
+                    | ']'
+                    | '"'
+                    | '\''
+                    | '“'
+                    | '”'
+                    | '‘'
+                    | '’'
+            )
         {
             pending_space = !out.is_empty();
         } else {
@@ -828,27 +1007,39 @@ fn mentions_word(text: &str, word: &str) -> bool {
         return false;
     }
     let lower = text.to_lowercase();
-    lower.split(|c: char| !c.is_alphanumeric() && c != '\'' && c != '’' && c != '-').any(|tok| {
-        let Some(rest) = tok.strip_prefix(stem) else {
-            return false;
-        };
-        matches!(rest, "s" | "es" | "ed" | "d" | "ing" | "er" | "ers" | "est" | "ly" | "e" | "ies" | "ied")
-    })
+    lower
+        .split(|c: char| !c.is_alphanumeric() && c != '\'' && c != '’' && c != '-')
+        .any(|tok| {
+            let Some(rest) = tok.strip_prefix(stem) else {
+                return false;
+            };
+            matches!(
+                rest,
+                "s" | "es" | "ed" | "d" | "ing" | "er" | "ers" | "est" | "ly" | "e" | "ies" | "ied"
+            )
+        })
 }
 
 fn is_archaic_text(text: &str) -> bool {
     const ARCHAIC: &[&str] = &[
-        "thou", "thee", "thy", "thine", "hath", "doth", "shalt", "wilt", "ere", "whence", "thence", "whilst",
-        "betwixt", "amongst", "unto", "ye", "hast", "dost", "mayst", "canst", "wert",
+        "thou", "thee", "thy", "thine", "hath", "doth", "shalt", "wilt", "ere", "whence", "thence",
+        "whilst", "betwixt", "amongst", "unto", "ye", "hast", "dost", "mayst", "canst", "wert",
     ];
-    text.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| ARCHAIC.contains(&w))
+    text.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|w| ARCHAIC.contains(&w))
 }
 
 fn has_shouty_word(text: &str, word: &str) -> bool {
-    const OK: &[&str] = &["USA", "NATO", "NASA", "HTTP", "HTML", "JSON", "MIDI", "HDMI", "SCUBA", "ASAP"];
+    const OK: &[&str] = &[
+        "USA", "NATO", "NASA", "HTTP", "HTML", "JSON", "MIDI", "HDMI", "SCUBA", "ASAP",
+    ];
     let head_upper = word.to_uppercase();
     text.split(|c: char| !c.is_alphabetic()).any(|tok| {
-        tok.len() >= 4 && tok.chars().all(|c| c.is_ascii_uppercase()) && tok != head_upper && !OK.contains(&tok)
+        tok.len() >= 4
+            && tok.chars().all(|c| c.is_ascii_uppercase())
+            && tok != head_upper
+            && !OK.contains(&tok)
     })
 }
 
@@ -857,15 +1048,25 @@ fn is_meta_example(text: &str) -> bool {
     lower.contains("http://")
         || lower.contains("https://")
         || text.contains(['†', '¶', '§'])
-        || ["synonym:", "synonyms:", "antonym:", "antonyms:", "compare:", "cf.", "see also"]
-            .iter()
-            .any(|p| lower.starts_with(p))
+        || [
+            "synonym:",
+            "synonyms:",
+            "antonym:",
+            "antonyms:",
+            "compare:",
+            "cf.",
+            "see also",
+        ]
+        .iter()
+        .any(|p| lower.starts_with(p))
 }
 
 fn pick_examples(word: &str, sense: &Sense, raw: &RawSense) -> Vec<String> {
     let allow_grim = grim(word) || grim(&sense.gloss);
     let allow_archaic = sense.standing == Standing::Minor
-        || ["archaic", "obsolete", "historical", "poetic", "literary"].iter().any(|t| contains_term(&sense.label, t));
+        || ["archaic", "obsolete", "historical", "poetic", "literary"]
+            .iter()
+            .any(|t| contains_term(&sense.label, t));
 
     let mut seen = HashSet::new();
     let mut scored: Vec<(u16, usize, String)> = Vec::new();
@@ -897,7 +1098,8 @@ fn pick_examples(word: &str, sense: &Sense, raw: &RawSense) -> Vec<String> {
         if has_shouty_word(&text, word) || text.contains("...") || text.contains('…') {
             penalty += 4;
         }
-        let complete = text.starts_with(|c: char| c.is_uppercase()) && text.ends_with(['.', '!', '?']);
+        let complete =
+            text.starts_with(|c: char| c.is_uppercase()) && text.ends_with(['.', '!', '?']);
         if !complete {
             penalty += 6;
         }
@@ -916,7 +1118,11 @@ fn pick_examples(word: &str, sense: &Sense, raw: &RawSense) -> Vec<String> {
         scored.push((penalty, idx, text));
     }
     scored.sort_by_key(|(penalty, idx, _)| (*penalty, *idx));
-    scored.into_iter().take(MAX_EXAMPLE_CANDIDATES).map(|(_, _, text)| text).collect()
+    scored
+        .into_iter()
+        .take(MAX_EXAMPLE_CANDIDATES)
+        .map(|(_, _, text)| text)
+        .collect()
 }
 
 /// Keeps at most `MAX_EXAMPLES` per sense and avoids repeating the same editor
@@ -957,7 +1163,11 @@ fn valid_related(word: &str, head_norm: &str) -> bool {
 
 /// Related words are shown without their labels, so an offensive one would pass
 /// for a neutral synonym. It is left out, unless the word itself is offensive.
-fn related<'a>(word: &str, links: impl Iterator<Item = &'a Link>, context: &Context) -> Vec<String> {
+fn related<'a>(
+    word: &str,
+    links: impl Iterator<Item = &'a Link>,
+    context: &Context,
+) -> Vec<String> {
     let mut seen = HashSet::new();
     let head_norm = norm_term(word);
     let crude = (context.crude)(word);
@@ -995,20 +1205,31 @@ fn groups(word: &str, raw: &Raw, senses: &[Sense], context: &Context) -> Vec<Gro
             }
         }
         for name in names {
-            let words: Vec<String> = related(word, links.iter().filter(|l| l.sense == name), context)
-                .into_iter()
-                .filter(|w| !placed.contains(&norm_term(w)))
-                .collect();
+            let words: Vec<String> =
+                related(word, links.iter().filter(|l| l.sense == name), context)
+                    .into_iter()
+                    .filter(|w| !placed.contains(&norm_term(w)))
+                    .collect();
             if words.is_empty() {
                 continue;
             }
             let gloss = group_name(name);
             let key = norm_gloss(&gloss);
-            let at = out.iter().position(|g| norm_gloss(&g.gloss) == key).unwrap_or_else(|| {
-                out.push(Group { gloss, ..Group::default() });
-                out.len() - 1
-            });
-            let list = if opposite { &mut out[at].opposite } else { &mut out[at].similar };
+            let at = out
+                .iter()
+                .position(|g| norm_gloss(&g.gloss) == key)
+                .unwrap_or_else(|| {
+                    out.push(Group {
+                        gloss,
+                        ..Group::default()
+                    });
+                    out.len() - 1
+                });
+            let list = if opposite {
+                &mut out[at].opposite
+            } else {
+                &mut out[at].similar
+            };
             push_unique_terms(list, words, &norm_term(word));
         }
     }
@@ -1036,7 +1257,10 @@ fn merge_group(groups: &mut Vec<Group>, new: Group) {
     let Some(old) = groups.iter_mut().find(|g| norm_gloss(&g.gloss) == key) else {
         return groups.push(new);
     };
-    for (list, words) in [(&mut old.similar, new.similar), (&mut old.opposite, new.opposite)] {
+    for (list, words) in [
+        (&mut old.similar, new.similar),
+        (&mut old.opposite, new.opposite),
+    ] {
         push_unique_terms(list, words, "");
     }
 }
@@ -1046,14 +1270,29 @@ fn merge_group(groups: &mut Vec<Group>, new: Group) {
 fn group_name(sense: &str) -> String {
     let trimmed = sense.trim();
     let lower = trimmed.to_lowercase();
-    let inner = ["antonym(s) of", "antonyms of", "antonym of", "synonym(s) of", "synonyms of", "synonym of"]
-        .iter()
-        .find_map(|p| {
-            let rest = lower.strip_prefix(p)?;
-            let after = trimmed.get(p.len()..)?;
-            (rest.is_empty() || after.starts_with(|c: char| c.is_whitespace() || c == ':')).then_some(after)
-        });
-    tidy(inner.unwrap_or(trimmed).trim().trim_start_matches(':').trim().trim_matches(['“', '”', '"']))
+    let inner = [
+        "antonym(s) of",
+        "antonyms of",
+        "antonym of",
+        "synonym(s) of",
+        "synonyms of",
+        "synonym of",
+    ]
+    .iter()
+    .find_map(|p| {
+        let rest = lower.strip_prefix(p)?;
+        let after = trimmed.get(p.len()..)?;
+        (rest.is_empty() || after.starts_with(|c: char| c.is_whitespace() || c == ':'))
+            .then_some(after)
+    });
+    tidy(
+        inner
+            .unwrap_or(trimmed)
+            .trim()
+            .trim_start_matches(':')
+            .trim()
+            .trim_matches(['“', '”', '"']),
+    )
 }
 
 fn clean_term_list(list: &mut Vec<String>, head_norm: &str, exclude: Option<&HashSet<String>>) {
@@ -1121,7 +1360,11 @@ fn usage_compatible(sense_label: &str, group_gloss: &str) -> bool {
         .all(|tag| tag_covered_in(group_gloss, tag))
 }
 
-fn find_unique_sense_match(words: &[Homograph], pos: &str, target_norm: &str) -> Option<(usize, usize, Vec<usize>)> {
+fn find_unique_sense_match(
+    words: &[Homograph],
+    pos: &str,
+    target_norm: &str,
+) -> Option<(usize, usize, Vec<usize>)> {
     if pos.is_empty() || target_norm.len() < 8 || target_norm.split(' ').count() < 2 {
         return None;
     }
@@ -1133,7 +1376,15 @@ fn find_unique_sense_match(words: &[Homograph], pos: &str, target_norm: &str) ->
                 continue;
             }
             let mut path = Vec::new();
-            scan_senses(&p.senses, target_norm, h_idx, p_idx, &mut path, &mut count, &mut found);
+            scan_senses(
+                &p.senses,
+                target_norm,
+                h_idx,
+                p_idx,
+                &mut path,
+                &mut count,
+                &mut found,
+            );
             if count > 1 {
                 return None;
             }
@@ -1164,7 +1415,12 @@ fn scan_senses(
     }
 }
 
-fn sense_at_mut<'a>(words: &'a mut [Homograph], h_idx: usize, p_idx: usize, path: &[usize]) -> &'a mut Sense {
+fn sense_at_mut<'a>(
+    words: &'a mut [Homograph],
+    h_idx: usize,
+    p_idx: usize,
+    path: &[usize],
+) -> &'a mut Sense {
     let mut cur = &mut words[h_idx].parts[p_idx].senses[path[0]];
     for &idx in &path[1..] {
         cur = &mut cur.sub[idx];
@@ -1177,10 +1433,13 @@ fn sense_covers_group(words: &[Homograph], group: &Group) -> bool {
     let opp: Vec<String> = group.opposite.iter().map(|w| norm_term(w)).collect();
     fn any_sense(senses: &[Sense], group_gloss: &str, sim: &[String], opp: &[String]) -> bool {
         senses.iter().any(|s| {
-            let compatible = s.standing == Standing::Everyday && usage_compatible(&s.label, group_gloss);
+            let compatible =
+                s.standing == Standing::Everyday && usage_compatible(&s.label, group_gloss);
             let s_sim: HashSet<String> = s.similar.iter().map(|w| norm_term(w)).collect();
             let s_opp: HashSet<String> = s.opposite.iter().map(|w| norm_term(w)).collect();
-            (compatible && sim.iter().all(|w| s_sim.contains(w)) && opp.iter().all(|w| s_opp.contains(w)))
+            (compatible
+                && sim.iter().all(|w| s_sim.contains(w))
+                && opp.iter().all(|w| s_opp.contains(w)))
                 || any_sense(&s.sub, group_gloss, sim, opp)
         })
     }
@@ -1229,7 +1488,10 @@ pub fn refine_groups(word: &str, entry: &mut Entry) {
         let g_norm = norm_gloss(&g.gloss);
         if let Some((h_idx, p_idx, path)) = find_unique_sense_match(&entry.words, &g.pos, &g_norm) {
             let sense = sense_at_mut(&mut entry.words, h_idx, p_idx, &path);
-            if sense.to.is_empty() && sense.standing == Standing::Everyday && usage_compatible(&sense.label, &g.gloss) {
+            if sense.to.is_empty()
+                && sense.standing == Standing::Everyday
+                && usage_compatible(&sense.label, &g.gloss)
+            {
                 push_unique_terms(&mut sense.similar, g.similar, &head_norm);
                 push_unique_terms(&mut sense.opposite, g.opposite, &head_norm);
                 touched_parts.insert((h_idx, p_idx));
@@ -1296,27 +1558,49 @@ pub fn periphrastic(form: &str) -> bool {
 
 /// At most one American and one British pronunciation, or else the first given.
 fn pronunciations(sounds: &[Sound]) -> Vec<Ipa> {
-    let usable: Vec<&Sound> = sounds.iter().filter(|s| s.ipa.len() > 2 && !s.ipa.starts_with("/-")).collect();
+    let usable: Vec<&Sound> = sounds
+        .iter()
+        .filter(|s| s.ipa.len() > 2 && !s.ipa.starts_with("/-"))
+        .collect();
     let find = |tags: &[&str]| {
         let ok = |s: &&&Sound| s.tags.iter().any(|t| tags.contains(&t.as_str()));
         // Slashes mark the broad form that readers expect; brackets are for phoneticians.
-        usable.iter().filter(ok).find(|s| s.ipa.starts_with('/')).or(usable.iter().find(ok)).map(|s| s.ipa.clone())
+        usable
+            .iter()
+            .filter(ok)
+            .find(|s| s.ipa.starts_with('/'))
+            .or(usable.iter().find(ok))
+            .map(|s| s.ipa.clone())
     };
     let us = find(&["General-American", "US"]);
     let uk = find(&["Received-Pronunciation", "UK"]);
-    let ipa = |region: &str, text: String| Ipa { region: region.to_owned(), text };
+    let ipa = |region: &str, text: String| Ipa {
+        region: region.to_owned(),
+        text,
+    };
     match (us, uk) {
         (Some(us), Some(uk)) if us == uk => vec![ipa("", us)],
         (Some(us), Some(uk)) => vec![ipa("US", us), ipa("UK", uk)],
         (None, None) => {
-            let any = usable.iter().find(|s| s.tags.is_empty() && s.ipa.starts_with('/')).or(usable.first());
-            any.map(|s| vec![ipa("", s.ipa.clone())]).unwrap_or_default()
+            let any = usable
+                .iter()
+                .find(|s| s.tags.is_empty() && s.ipa.starts_with('/'))
+                .or(usable.first());
+            any.map(|s| vec![ipa("", s.ipa.clone())])
+                .unwrap_or_default()
         }
         (us, uk) => {
             // One region alone is only labelled if a general form is missing.
-            match usable.iter().find(|s| s.tags.is_empty() && s.ipa.starts_with('/')) {
+            match usable
+                .iter()
+                .find(|s| s.tags.is_empty() && s.ipa.starts_with('/'))
+            {
                 Some(general) => vec![ipa("", general.ipa.clone())],
-                None => us.map(|t| ipa("US", t)).or(uk.map(|t| ipa("UK", t))).into_iter().collect(),
+                None => us
+                    .map(|t| ipa("US", t))
+                    .or(uk.map(|t| ipa("UK", t)))
+                    .into_iter()
+                    .collect(),
             }
         }
     }
@@ -1324,32 +1608,52 @@ fn pronunciations(sounds: &[Sound]) -> Vec<Ipa> {
 
 fn lift_shared_ipa(entry: &mut Entry) {
     let shared = {
-        let mut all = entry.words.iter().flat_map(|h| &h.parts).map(|p| &p.ipa).filter(|i| !i.is_empty());
+        let mut all = entry
+            .words
+            .iter()
+            .flat_map(|h| &h.parts)
+            .map(|p| &p.ipa)
+            .filter(|i| !i.is_empty());
         let first = all.next().cloned().unwrap_or_default();
         all.all(|i| *i == first).then_some(first)
     };
     if let Some(shared) = shared {
         entry.ipa = shared;
-        entry.words.iter_mut().flat_map(|h| &mut h.parts).for_each(|p| p.ipa.clear());
+        entry
+            .words
+            .iter_mut()
+            .flat_map(|h| &mut h.parts)
+            .for_each(|p| p.ipa.clear());
     }
 }
 
 /// The etymology as prose, without the generated family tree and the lists of
 /// cognates in other languages.
 fn origin(word: &str, text: &str) -> String {
-    let mut lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let mut lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
     if lines.first() == Some(&"Etymology tree") {
         // The tree ends at the word itself: "English color".
         let own = format!("English {word}");
-        let end = lines.iter().rposition(|l| l.trim_end_matches("der.").trim_end_matches(['.', '?']) == own);
+        let end = lines
+            .iter()
+            .rposition(|l| l.trim_end_matches("der.").trim_end_matches(['.', '?']) == own);
         lines.drain(..end.map_or(lines.len(), |i| i + 1));
     }
-    if let Some(i) = lines.iter().position(|l| l.trim_end_matches(':') == "Cognates") {
+    if let Some(i) = lines
+        .iter()
+        .position(|l| l.trim_end_matches(':') == "Cognates")
+    {
         lines.drain(i..(i + 2).min(lines.len()));
     }
     // Notes for linguists, which readers of a pocket dictionary can do without.
     let aside = |l: &&str| {
-        ["Cognate", "Compare", "More at", "See "].iter().any(|p| l.starts_with(p))
+        ["Cognate", "Compare", "More at", "See "]
+            .iter()
+            .any(|p| l.starts_with(p))
             || l.contains("compare typologically")
     };
     let mut out = String::new();
@@ -1363,7 +1667,9 @@ fn origin(word: &str, text: &str) -> String {
         out.push_str(l);
     }
     if out.len() > MAX_ORIGIN * 2 {
-        let cut = out[..out.floor_char_boundary(MAX_ORIGIN * 2)].rfind(". ").map_or(0, |i| i + 1);
+        let cut = out[..out.floor_char_boundary(MAX_ORIGIN * 2)]
+            .rfind(". ")
+            .map_or(0, |i| i + 1);
         out.truncate(cut);
     }
     out
@@ -1375,8 +1681,14 @@ mod tests {
 
     #[test]
     fn punctuation_used_as_a_symbol_keeps_its_space() {
-        assert_eq!(tidy("The symbol !; an exclamation mark."), "The symbol !; an exclamation mark.");
-        assert_eq!(tidy("A function , denoted ?(x)"), "A function, denoted ?(x)");
+        assert_eq!(
+            tidy("The symbol !; an exclamation mark."),
+            "The symbol !; an exclamation mark."
+        );
+        assert_eq!(
+            tidy("A function , denoted ?(x)"),
+            "A function, denoted ?(x)"
+        );
     }
 
     /// Edits a page given as (part of speech, tags, gloss), with word
@@ -1390,7 +1702,12 @@ mod tests {
                 serde_json::from_value(json).unwrap()
             })
             .collect();
-        let find = |w: &str| frequencies.iter().find(|(x, _)| x.eq_ignore_ascii_case(w)).map(|(_, z)| *z);
+        let find = |w: &str| {
+            frequencies
+                .iter()
+                .find(|(x, _)| x.eq_ignore_ascii_case(w))
+                .map(|(_, z)| *z)
+        };
         let context = Context {
             known: &|w| find(w).is_some(),
             zipf: &|w| find(w).unwrap_or(0.0),
@@ -1408,13 +1725,25 @@ mod tests {
         use Relation::*;
         for (gloss, want) in [
             ("plural of pie", Some((Inflection, "pie"))),
-            ("third-person singular simple present indicative of go", Some((Inflection, "go"))),
+            (
+                "third-person singular simple present indicative of go",
+                Some((Inflection, "go")),
+            ),
             ("Alternative spelling of A.M.", Some((Variant, "A.M."))),
-            ("Commonwealth and Ireland standard spelling of color.", Some((Variant, "color."))),
-            ("Non-Oxford British English standard spelling of fraternize.", Some((Variant, "fraternize."))),
+            (
+                "Commonwealth and Ireland standard spelling of color.",
+                Some((Variant, "color.")),
+            ),
+            (
+                "Non-Oxford British English standard spelling of fraternize.",
+                Some((Variant, "fraternize.")),
+            ),
             ("Misspelling of receive.", Some((Misspelling, "receive."))),
             ("Form of growth or general appearance of a plant.", None),
-            ("To put into a clear and definite form of statement or expression.", None),
+            (
+                "To put into a clear and definite form of statement or expression.",
+                None,
+            ),
             ("Agent noun of recruit; one who recruits.", None),
             ("Female equivalent of murderer.", None),
             ("Combining form of life.", None),
@@ -1428,7 +1757,11 @@ mod tests {
     #[test]
     fn a_definition_that_mentions_a_form_is_still_a_definition() {
         let gloss = "An organelle responsible for the conversion of food to usable energy in the form of ATP.";
-        let e = edit("mitochondrion", &[("noun", &[], gloss)], &[("mitochondrion", 2.6), ("ATP", 3.7)]);
+        let e = edit(
+            "mitochondrion",
+            &[("noun", &[], gloss)],
+            &[("mitochondrion", 2.6), ("ATP", 3.7)],
+        );
         assert!(e.see.is_empty());
         assert_eq!(e.words[0].parts[0].senses[0].gloss, gloss);
     }
@@ -1438,20 +1771,29 @@ mod tests {
         let present = "third-person singular simple present indicative of";
         let hath = edit(
             "hath",
-            &[("noun", &[], "Alternative form of hauth."), ("verb", &["archaic"], &format!("{present} have"))],
+            &[
+                ("noun", &[], "Alternative form of hauth."),
+                ("verb", &["archaic"], &format!("{present} have")),
+            ],
             &[("hath", 3.6), ("hauth", 0.0), ("have", 7.2)],
         );
         assert_eq!(bases(&hath)[0], "have");
         let imagines = edit(
             "imagines",
-            &[("noun", &[], "plural of imago"), ("verb", &[], &format!("{present} imagine"))],
+            &[
+                ("noun", &[], "plural of imago"),
+                ("verb", &[], &format!("{present} imagine")),
+            ],
             &[("imagines", 3.0), ("imago", 2.2), ("imagine", 5.0)],
         );
         assert_eq!(bases(&imagines), ["imagine", "imago"]);
         // Close calls keep Wiktionary's order.
         let leaves = edit(
             "leaves",
-            &[("noun", &[], "plural of leaf"), ("verb", &[], &format!("{present} leave"))],
+            &[
+                ("noun", &[], "plural of leaf"),
+                ("verb", &[], &format!("{present} leave")),
+            ],
             &[("leaves", 5.0), ("leaf", 4.4), ("leave", 5.4)],
         );
         assert_eq!(bases(&leaves), ["leaf", "leave"]);
@@ -1464,7 +1806,11 @@ mod tests {
             ("noun", &["archaic"], "Truth."),
             ("verb", &["obsolete"], "Obsolete form of soothe."),
         ];
-        let e = edit("sooth", senses, &[("sooth", 2.6), ("saunth", 0.0), ("soothe", 3.4)]);
+        let e = edit(
+            "sooth",
+            senses,
+            &[("sooth", 2.6), ("saunth", 0.0), ("soothe", 3.4)],
+        );
         assert!(e.see.is_empty());
     }
 
@@ -1479,13 +1825,23 @@ mod tests {
             &[("forth", 4.2), ("fourth", 5.3)],
         );
         assert!(e.see.is_empty());
-        assert_eq!(e.also, [("fourth".to_owned(), "misspelling of fourth".to_owned())]);
+        assert_eq!(
+            e.also,
+            [("fourth".to_owned(), "misspelling of fourth".to_owned())]
+        );
     }
 
     #[test]
     fn links_read_as_part_of_a_sentence() {
-        let text = |gloss: &str| edit("x", &[("noun", &[], gloss)], &[("honor", 4.0)]).see[0].1.clone();
-        assert_eq!(text("Alternative form of honor."), "alternative form of honor");
+        let text = |gloss: &str| {
+            edit("x", &[("noun", &[], gloss)], &[("honor", 4.0)]).see[0]
+                .1
+                .clone()
+        };
+        assert_eq!(
+            text("Alternative form of honor."),
+            "alternative form of honor"
+        );
         assert_eq!(
             text("British, Canadian, Commonwealth, and Ireland standard spelling of honor."),
             "British, Canadian, Commonwealth, and Ireland standard spelling of honor"
@@ -1494,17 +1850,34 @@ mod tests {
 
     #[test]
     fn misspellings_lead_to_the_right_spelling() {
-        let common = &[("accomodate", 3.2), ("accommodate", 4.4), ("calender", 2.9), ("calendar", 4.7)];
+        let common = &[
+            ("accomodate", 3.2),
+            ("accommodate", 4.4),
+            ("calender", 2.9),
+            ("calendar", 4.7),
+        ];
         let obscure = edit(
             "accomodate",
-            &[("adj", &["Scotland"], "Accommated."), ("verb", &["misspelling"], "Misspelling of accommodate.")],
+            &[
+                ("adj", &["Scotland"], "Accommated."),
+                ("verb", &["misspelling"], "Misspelling of accommodate."),
+            ],
             common,
         );
-        assert_eq!(obscure.see, [("accommodate".to_owned(), "misspelling of accommodate".to_owned())]);
+        assert_eq!(
+            obscure.see,
+            [(
+                "accommodate".to_owned(),
+                "misspelling of accommodate".to_owned()
+            )]
+        );
         // A real word keeps its page and points out the likelier one.
         let real = edit(
             "calender",
-            &[("noun", &[], "A machine for pressing cloth."), ("noun", &["misspelling"], "Misspelling of calendar.")],
+            &[
+                ("noun", &[], "A machine for pressing cloth."),
+                ("noun", &["misspelling"], "Misspelling of calendar."),
+            ],
             common,
         );
         assert!(real.see.is_empty());
@@ -1520,26 +1893,74 @@ mod tests {
             ("noun", &[], "Two."),
         ];
         let e = edit("word", &senses, &[]);
-        let shown: Vec<(&str, bool)> = e.words[0].parts[0].senses.iter().map(|s| (s.gloss.as_str(), s.more)).collect();
-        assert_eq!(shown, [("One.", false), ("Two.", false), ("Slang.", true), ("Old.", true)]);
+        let shown: Vec<(&str, bool)> = e.words[0].parts[0]
+            .senses
+            .iter()
+            .map(|s| (s.gloss.as_str(), s.more))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("One.", false),
+                ("Two.", false),
+                ("Slang.", true),
+                ("Old.", true)
+            ]
+        );
     }
 
     #[test]
     fn offensive_words_are_not_passed_off_as_synonyms() {
-        let context = Context { known: &|_| true, zipf: &|_| 3.0, crude: &|w| w.starts_with("rude") };
+        let context = Context {
+            known: &|_| true,
+            zipf: &|_| 3.0,
+            crude: &|w| w.starts_with("rude"),
+        };
         let link = |word: &str, tags: &[&str]| -> Link {
             serde_json::from_value(serde_json::json!({ "word": word, "tags": tags })).unwrap()
         };
-        let links = [link("disease", &[]), link("rude name", &[]), link("gash", &["slang", "vulgar"])];
+        let links = [
+            link("disease", &[]),
+            link("rude name", &[]),
+            link("gash", &["slang", "vulgar"]),
+        ];
         assert_eq!(related("illness", links.iter(), &context), ["disease"]);
-        assert_eq!(related("rude word", links.iter(), &context), ["disease", "rude name", "gash"]);
+        assert_eq!(
+            related("rude word", links.iter(), &context),
+            ["disease", "rude name", "gash"]
+        );
     }
 
     #[test]
     fn mostly_crude_words_are_marked() {
-        assert!(!edit("AIDS", &[("noun", &[], "A."), ("adj", &["offensive"], "B.")], &[]).crude);
-        assert!(edit("x", &[("verb", &["vulgar"], "A."), ("noun", &[], "B.")], &[]).crude);
-        assert!(!edit("x", &[("verb", &["vulgar"], "A."), ("noun", &[], "B."), ("noun", &[], "C.")], &[]).crude);
+        assert!(
+            !edit(
+                "AIDS",
+                &[("noun", &[], "A."), ("adj", &["offensive"], "B.")],
+                &[]
+            )
+            .crude
+        );
+        assert!(
+            edit(
+                "x",
+                &[("verb", &["vulgar"], "A."), ("noun", &[], "B.")],
+                &[]
+            )
+            .crude
+        );
+        assert!(
+            !edit(
+                "x",
+                &[
+                    ("verb", &["vulgar"], "A."),
+                    ("noun", &[], "B."),
+                    ("noun", &[], "C.")
+                ],
+                &[]
+            )
+            .crude
+        );
     }
 
     #[test]
@@ -1584,7 +2005,10 @@ mod tests {
             ],
             "glosses": ["Parent meaning.", "Child meaning."]
         }));
-        assert_eq!(label(&sub_qual), "specifically, archaic, now dialectal or humorous, possibly offensive");
+        assert_eq!(
+            label(&sub_qual),
+            "specifically, archaic, now dialectal or humorous, possibly offensive"
+        );
 
         let sub_region = make(serde_json::json!({
             "tags": ["Australia", "New-Zealand", "UK"],
@@ -1609,7 +2033,11 @@ mod tests {
         assert_eq!(label(&redir), "");
 
         // Sensitive pejorative/taboo senses fold below everyday senses.
-        let e = edit("sample", &[("noun", &["taboo"], "Taboo."), ("noun", &[], "Plain.")], &[]);
+        let e = edit(
+            "sample",
+            &[("noun", &["taboo"], "Taboo."), ("noun", &[], "Plain.")],
+            &[],
+        );
         assert_eq!(e.words[0].parts[0].senses[0].gloss, "Plain.");
         assert_eq!(e.words[0].parts[0].senses[1].label, "taboo");
         assert!(e.words[0].parts[0].senses[1].more);
@@ -1617,7 +2045,11 @@ mod tests {
 
     #[test]
     fn examples_pick_one_best_contemporary_concise_non_duplicate() {
-        let context = Context { known: &|_| true, zipf: &|_| 3.0, crude: &|_| false };
+        let context = Context {
+            known: &|_| true,
+            zipf: &|_| 3.0,
+            crude: &|_| false,
+        };
         let raws: Vec<Raw> = vec![
             serde_json::from_value(serde_json::json!({
                 "word": "take",
@@ -1652,7 +2084,10 @@ mod tests {
         ];
         let e = entry("take", &raws, &context);
         let senses = &e.words[0].parts[0].senses;
-        assert_eq!(senses[0].examples, vec!["I'll take that plate off the table."]);
+        assert_eq!(
+            senses[0].examples,
+            vec!["I'll take that plate off the table."]
+        );
         assert_eq!(senses[1].examples, vec!["Please take a chair."]);
         assert!(senses[2].examples.is_empty());
     }
@@ -1666,12 +2101,19 @@ mod tests {
                     pos: "noun".into(),
                     senses: vec![
                         Sense {
-                            gloss: "Wood that is easy to saw (from conifers such as pine or fir).".into(),
+                            gloss: "Wood that is easy to saw (from conifers such as pine or fir)."
+                                .into(),
                             similar: vec!["Timber".into(), "deal".into(), "timber".into()],
                             ..Sense::default()
                         },
-                        Sense { gloss: "An agreement between two parties.".into(), ..Sense::default() },
-                        Sense { gloss: "An agreement between two parties.".into(), ..Sense::default() },
+                        Sense {
+                            gloss: "An agreement between two parties.".into(),
+                            ..Sense::default()
+                        },
+                        Sense {
+                            gloss: "An agreement between two parties.".into(),
+                            ..Sense::default()
+                        },
                         Sense {
                             label: "slang".into(),
                             gloss: "A quick private arrangement.".into(),
@@ -1691,7 +2133,12 @@ mod tests {
                     groups: vec![
                         Group {
                             gloss: "antonym(s) of".into(),
-                            similar: vec!["Deal".into(), "timber".into(), "bargain".into(), "contract".into()],
+                            similar: vec![
+                                "Deal".into(),
+                                "timber".into(),
+                                "bargain".into(),
+                                "contract".into(),
+                            ],
                             ..Group::default()
                         },
                         Group {
@@ -1740,7 +2187,12 @@ mod tests {
                     ..Group::default()
                 },
                 // Headword-only -> dropped.
-                Group { pos: "noun".into(), gloss: "self".into(), similar: vec!["Deal".into()], ..Group::default() },
+                Group {
+                    pos: "noun".into(),
+                    gloss: "self".into(),
+                    similar: vec!["Deal".into()],
+                    ..Group::default()
+                },
             ],
             ..Entry::default()
         };
@@ -1763,7 +2215,13 @@ mod tests {
     fn group_name_strips_editorial_prefixes_cleanly() {
         assert_eq!(group_name("antonym(s) of"), "");
         assert_eq!(group_name("Synonym(s) of: “calm”"), "calm");
-        assert_eq!(group_name("antonyms of “have a pleasant taste”"), "have a pleasant taste");
-        assert_eq!(group_name("horizontal part of a step"), "horizontal part of a step");
+        assert_eq!(
+            group_name("antonyms of “have a pleasant taste”"),
+            "have a pleasant taste"
+        );
+        assert_eq!(
+            group_name("horizontal part of a step"),
+            "horizontal part of a step"
+        );
     }
 }

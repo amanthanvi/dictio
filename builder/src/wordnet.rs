@@ -19,7 +19,12 @@ struct Synset {
 }
 
 fn norm_term(text: &str) -> String {
-    text.trim().replace('_', " ").split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+    text.trim()
+        .replace('_', " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
 }
 
 fn tidy_gloss(text: &str) -> String {
@@ -49,7 +54,11 @@ pub fn load(xml: impl Read) -> Result<HashMap<String, Vec<Group>>, Box<dyn Error
                     e.attributes()
                         .flatten()
                         .find(|a| a.key.as_ref() == name)
-                        .and_then(|a| quick_xml::escape::unescape(&a.value).ok().map(|t| t.into_owned()))
+                        .and_then(|a| {
+                            quick_xml::escape::unescape(&a.value)
+                                .ok()
+                                .map(|t| t.into_owned())
+                        })
                         .unwrap_or_default()
                 };
                 match e.name().as_ref() {
@@ -57,38 +66,58 @@ pub fn load(xml: impl Read) -> Result<HashMap<String, Vec<Group>>, Box<dyn Error
                     "Sense" => {
                         sense = attr("id");
                         let set = attr("synset");
-                        synsets.entry(set.clone()).or_default().words.push(word.clone());
+                        synsets
+                            .entry(set.clone())
+                            .or_default()
+                            .words
+                            .push(word.clone());
                         senses.insert(sense.clone(), word.clone());
                         by_word.push((word.clone(), sense.clone(), set));
                     }
                     "SenseRelation" if attr("relType") == "antonym" => {
-                        antonyms.entry(sense.clone()).or_default().push(attr("target"));
+                        antonyms
+                            .entry(sense.clone())
+                            .or_default()
+                            .push(attr("target"));
                     }
                     "Synset" => {
                         synset = attr("id");
-                        synsets.entry(synset.clone()).or_default().pos = match attr("partOfSpeech").as_str() {
-                            "n" => "noun",
-                            "v" => "verb",
-                            "r" => "adverb",
-                            _ => "adjective",
-                        }
-                        .to_owned();
+                        synsets.entry(synset.clone()).or_default().pos =
+                            match attr("partOfSpeech").as_str() {
+                                "n" => "noun",
+                                "v" => "verb",
+                                "r" => "adverb",
+                                _ => "adjective",
+                            }
+                            .to_owned();
                     }
                     "SynsetRelation" if attr("relType") == "similar" => {
                         let target = attr("target");
-                        synsets.entry(synset.clone()).or_default().similar.push(target);
+                        synsets
+                            .entry(synset.clone())
+                            .or_default()
+                            .similar
+                            .push(target);
                     }
                     "Definition" => in_definition = true,
                     _ => {}
                 }
             }
             Event::Text(t) if in_definition => {
-                synsets.entry(synset.clone()).or_default().gloss.push_str(t.as_ref());
+                synsets
+                    .entry(synset.clone())
+                    .or_default()
+                    .gloss
+                    .push_str(t.as_ref());
             }
             Event::GeneralRef(r) if in_definition => {
                 let name = format!("&{};", AsRef::<str>::as_ref(r));
                 let text = quick_xml::escape::unescape(&name)?.into_owned();
-                synsets.entry(synset.clone()).or_default().gloss.push_str(&text);
+                synsets
+                    .entry(synset.clone())
+                    .or_default()
+                    .gloss
+                    .push_str(&text);
             }
             Event::End(e) if e.name().as_ref() == "Definition" => in_definition = false,
             Event::Eof => break,
@@ -114,7 +143,8 @@ pub fn load(xml: impl Read) -> Result<HashMap<String, Vec<Group>>, Box<dyn Error
         for near in &set.similar {
             for w in synsets.get(near).into_iter().flat_map(|s| &s.words) {
                 let trimmed = w.trim();
-                if similar.len() < 12 && !trimmed.is_empty() && seen_sim.insert(norm_term(trimmed)) {
+                if similar.len() < 12 && !trimmed.is_empty() && seen_sim.insert(norm_term(trimmed))
+                {
                     similar.push(trimmed.to_owned());
                 }
             }
@@ -122,7 +152,12 @@ pub fn load(xml: impl Read) -> Result<HashMap<String, Vec<Group>>, Box<dyn Error
         let mut seen_opp = HashSet::new();
         seen_opp.insert(head);
         let mut opposite = Vec::new();
-        for w in antonyms.get(sense).into_iter().flatten().filter_map(|s| senses.get(s)) {
+        for w in antonyms
+            .get(sense)
+            .into_iter()
+            .flatten()
+            .filter_map(|s| senses.get(s))
+        {
             let trimmed = w.trim();
             if !trimmed.is_empty() && seen_opp.insert(norm_term(trimmed)) {
                 opposite.push(trimmed.to_owned());
@@ -202,7 +237,10 @@ mod tests {
         assert_eq!(calm[0].gloss, "calm and peaceful");
         assert_eq!(calm[0].similar, vec!["Placid", "still"]);
         assert_eq!(calm[0].opposite, vec!["Loud"]);
-        assert!(!groups.contains_key("still") || groups["still"].iter().all(|g| g.similar == vec!["placid"]));
+        assert!(
+            !groups.contains_key("still")
+                || groups["still"].iter().all(|g| g.similar == vec!["placid"])
+        );
     }
 
     #[test]

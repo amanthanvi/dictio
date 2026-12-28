@@ -61,13 +61,27 @@ impl Pack {
                 break;
             }
             let redirects: Redirects = serde_json::from_str(record.json()).ok()?;
-            let Some(next) = redirects.see.first().and_then(|(to, _)| find(to)) else { break };
-            via.get_or_insert(Via { word: word.to_owned(), see: redirects.see, own: !redirects.words.is_empty() });
+            let Some(next) = redirects.see.first().and_then(|(to, _)| find(to)) else {
+                break;
+            };
+            via.get_or_insert(Via {
+                word: word.to_owned(),
+                see: redirects.see,
+                own: !redirects.words.is_empty(),
+            });
             (id, record) = next;
         }
         let (before, after) = self.neighbours(id, 3);
         let entry = serde_json::from_str(record.json()).ok()?;
         let lookalikes = self.lookalikes(id);
-        serde_json::to_string(&Page { word: record.display(), via, entry, lookalikes, before, after }).ok()
+        serde_json::to_string(&Page {
+            word: record.display(),
+            via,
+            entry,
+            lookalikes,
+            before,
+            after,
+        })
+        .ok()
     }
 }

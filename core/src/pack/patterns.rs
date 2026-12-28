@@ -196,9 +196,13 @@ impl Endings<'_> {
     pub(crate) fn can_narrow(&self, decided: impl Fn(&[u8]) -> bool) -> bool {
         let mut remaining = MAX_UNDECIDED_BYTES;
         for i in self.range.clone() {
-            let Some(bucket) = self.index.bucket(i) else { return false };
+            let Some(bucket) = self.index.bucket(i) else {
+                return false;
+            };
             if !decided(bucket.prefix) {
-                let Some(left) = remaining.checked_sub(bucket.gaps.len()) else { return false };
+                let Some(left) = remaining.checked_sub(bucket.gaps.len()) else {
+                    return false;
+                };
                 remaining = left;
             }
         }

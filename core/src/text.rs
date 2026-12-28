@@ -68,7 +68,11 @@ pub fn trim_selection(text: &str) -> String {
     let joined = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let edge = |c: char| !c.is_alphanumeric();
     let core = joined.trim_matches(edge);
-    if core.is_empty() { joined } else { core.to_owned() }
+    if core.is_empty() {
+        joined
+    } else {
+        core.to_owned()
+    }
 }
 
 #[cfg(test)]

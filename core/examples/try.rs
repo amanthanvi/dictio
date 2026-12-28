@@ -14,7 +14,12 @@ fn main() {
     let len = file.metadata().unwrap().len() as usize;
     let start = Instant::now();
     let pack = Pack::open(&file, 0, len).expect("valid dictionary");
-    println!("{} bytes, opened in {:?}: {}", len, start.elapsed(), pack.meta());
+    println!(
+        "{} bytes, opened in {:?}: {}",
+        len,
+        start.elapsed(),
+        pack.meta()
+    );
 
     let words: Vec<String> = args.collect();
     for w in &words {
@@ -24,9 +29,18 @@ fn main() {
         }
         let start = Instant::now();
         let s = pack.suggest(w, 12);
-        println!("\n{w:?} in {:?}{}", start.elapsed(), if s.guess { " (guesses)" } else { "" });
+        println!(
+            "\n{w:?} in {:?}{}",
+            start.elapsed(),
+            if s.guess { " (guesses)" } else { "" }
+        );
         for h in s.hits {
-            println!("  {:<22} {:<18} {}", h.word, h.pos, h.gloss.chars().take(80).collect::<String>());
+            println!(
+                "  {:<22} {:<18} {}",
+                h.word,
+                h.pos,
+                h.gloss.chars().take(80).collect::<String>()
+            );
         }
     }
     if words.is_empty() {
@@ -35,7 +49,16 @@ fn main() {
 }
 
 fn time(pack: &Pack, file: &File, len: usize) {
-    let sample = ["ephemeral", "take off", "run", "accommodation", "serendipity", "quick", "the", "beautiful"];
+    let sample = [
+        "ephemeral",
+        "take off",
+        "run",
+        "accommodation",
+        "serendipity",
+        "quick",
+        "the",
+        "beautiful",
+    ];
     let report = |name: &str, mut f: Box<dyn FnMut() + '_>, n: usize| {
         let mut t: Vec<f64> = (0..n)
             .map(|_| {
@@ -45,8 +68,12 @@ fn time(pack: &Pack, file: &File, len: usize) {
             })
             .collect();
         t.sort_by(f64::total_cmp);
-        println!("{name:<28} n={n:3}  median {:7.3} ms   p95 {:7.3} ms   worst {:7.3} ms",
-                 t[(n-1) / 2], t[(n * 95 - 1) / 100], t[n - 1]);
+        println!(
+            "{name:<28} n={n:3}  median {:7.3} ms   p95 {:7.3} ms   worst {:7.3} ms",
+            t[(n - 1) / 2],
+            t[(n * 95 - 1) / 100],
+            t[n - 1]
+        );
     };
     // Empty engine caches on every iteration. The operating system's file
     // cache can be warm. These are engine times, not app launch measurements.
@@ -77,22 +104,88 @@ fn time(pack: &Pack, file: &File, len: usize) {
         30,
     );
     pack.suggest("seren", 40);
-    report("repeat same prefix", Box::new(|| { pack.suggest("seren", 40); }), 200);
-    let typed: Vec<&str> = sample.iter().flat_map(|w| (1..=w.len()).map(move |i| &w[..i])).collect();
+    report(
+        "repeat same prefix",
+        Box::new(|| {
+            pack.suggest("seren", 40);
+        }),
+        200,
+    );
+    let typed: Vec<&str> = sample
+        .iter()
+        .flat_map(|w| (1..=w.len()).map(move |i| &w[..i]))
+        .collect();
     let mut i = 0;
-    report("typing prefixes", Box::new(|| { i += 1; pack.suggest(typed[i % typed.len()], 40); }), typed.len() * 10);
+    report(
+        "typing prefixes",
+        Box::new(|| {
+            i += 1;
+            pack.suggest(typed[i % typed.len()], 40);
+        }),
+        typed.len() * 10,
+    );
     let mut i = 0;
-    report("open an entry", Box::new(|| { i += 1; pack.page(sample[i % sample.len()], false); }), 200);
-    let typos = ["definately", "acommodate", "seperate", "neccessary", "wierdnesss", "occurence", "embarass"];
+    report(
+        "open an entry",
+        Box::new(|| {
+            i += 1;
+            pack.page(sample[i % sample.len()], false);
+        }),
+        200,
+    );
+    let typos = [
+        "definately",
+        "acommodate",
+        "seperate",
+        "neccessary",
+        "wierdnesss",
+        "occurence",
+        "embarass",
+    ];
     let mut i = 0;
-    report("a misspelt word", Box::new(|| { i += 1; pack.suggest(typos[i % typos.len()], 20); }), 70);
-    let guesses = ["nemonik", "fonetic", "sycology", "acommodatoin", "alot of", "restaraunt"];
-    report("spelling recovery", Box::new(|| { i += 1; pack.suggest(guesses[i % guesses.len()], 40); }), 120);
+    report(
+        "a misspelt word",
+        Box::new(|| {
+            i += 1;
+            pack.suggest(typos[i % typos.len()], 20);
+        }),
+        70,
+    );
+    let guesses = [
+        "nemonik",
+        "fonetic",
+        "sycology",
+        "acommodatoin",
+        "alot of",
+        "restaraunt",
+    ];
+    report(
+        "spelling recovery",
+        Box::new(|| {
+            i += 1;
+            pack.suggest(guesses[i % guesses.len()], 40);
+        }),
+        120,
+    );
     let broad = ["*", "**", "*a*", "*e*", "?????", "*ing", "*tion", "?*?"];
-    report("broad wildcards", Box::new(|| { i += 1; pack.suggest(broad[i % broad.len()], 40); }), 80);
+    report(
+        "broad wildcards",
+        Box::new(|| {
+            i += 1;
+            pack.suggest(broad[i % broad.len()], 40);
+        }),
+        80,
+    );
     let globs = ["c?t", "?????z", "b*k*r", "un*able"];
     let mut i = 0;
-    report("a pattern", Box::new(|| { i += 1; pack.suggest(globs[i % globs.len()], 40); }), 40);
+    report(
+        "a pattern",
+        Box::new(|| {
+            i += 1;
+            pack.suggest(globs[i % globs.len()], 40);
+        }),
+        40,
+    );
     let mixed = ["q*less", "psych*ology", "cat???", "c???t", "un*s", "????e"];
     let mut i = 0;
     report(
@@ -105,10 +198,27 @@ fn time(pack: &Pack, file: &File, len: usize) {
     );
     let tails = ["*a?a", "*z?ing", "*z??????????s", "*q??ed"];
     let mut i = 0;
-    report("mixed endings", Box::new(|| { i += 1; pack.suggest(tails[i % tails.len()], 40); }), 40);
+    report(
+        "mixed endings",
+        Box::new(|| {
+            i += 1;
+            pack.suggest(tails[i % tails.len()], 40);
+        }),
+        40,
+    );
     // The second set has few common matches.
-    for (name, globs) in [("an ending", ["*ology", "*ness", "*ough"]), ("a rare ending", ["*zzle", "*phobia", "*mancy"])] {
+    for (name, globs) in [
+        ("an ending", ["*ology", "*ness", "*ough"]),
+        ("a rare ending", ["*zzle", "*phobia", "*mancy"]),
+    ] {
         let mut i = 0;
-        report(name, Box::new(|| { i += 1; pack.suggest(globs[i % globs.len()], 40); }), 30);
+        report(
+            name,
+            Box::new(|| {
+                i += 1;
+                pack.suggest(globs[i % globs.len()], 40);
+            }),
+            30,
+        );
     }
 }
