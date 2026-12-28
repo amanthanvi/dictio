@@ -103,6 +103,39 @@ fn page(p: &Pack, word: &str, stay: bool) -> Value {
 }
 
 #[test]
+fn block_boundaries_count_bytes_and_offsets_start_after_the_table() {
+    let item = |word: &str| write::Item {
+        display: word.to_owned(),
+        key: key(word),
+        preview: String::new(),
+        json: "{}".into(),
+        rank: 0,
+    };
+    let items = [item("a"), item("é"), item("longer")];
+    let blocks = write::plan_blocks(&items, 11);
+    assert_eq!(blocks.len(), 2);
+    assert_eq!(blocks[0].first, 0);
+    assert_eq!(
+        blocks[0].encode(),
+        b"\0\0\0\0\x05\0\0\0\x0b\0\0\0a\0\0{}\xc3\xa9\0\0{}"
+    );
+    assert_eq!(blocks[1].first, 2);
+    assert_eq!(blocks[1].encode(), b"\0\0\0\0\x0a\0\0\0longer\0\0{}");
+    assert_eq!(write::plan_blocks(&items, 1).len(), 3);
+    assert!(write::plan_blocks(&[], 11).is_empty());
+
+    let mut with_preview = item("a");
+    with_preview.preview = "é".into();
+    let pair = [with_preview, item("b")];
+    let encoded = write::plan_blocks(&pair, 8)[0].encode();
+    assert_eq!(
+        encoded,
+        b"\0\0\0\0\x07\0\0\0\x0c\0\0\0a\0\xc3\xa9\0{}b\0\0{}"
+    );
+    assert_eq!(write::blocks(&pair, 8), vec![(0, encoded)]);
+}
+
+#[test]
 fn every_record_reads_back_whatever_the_block_size() {
     for block in [1, 200, 1 << 20] {
         let p = pack(block);

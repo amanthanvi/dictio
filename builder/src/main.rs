@@ -254,13 +254,14 @@ fn build(sources: &Path, edition: &str, output: &str, level: i32) -> Result<(), 
         "forms": aliases,
     });
 
-    let compressed: Vec<(usize, usize, Vec<u8>)> = write::blocks(&items, BLOCK)
+    let compressed: Vec<(usize, usize, Vec<u8>)> = write::plan_blocks(&items, BLOCK)
         .into_par_iter()
-        .map(|(first, b)| {
+        .map(|block| {
+            let bytes = block.encode();
             (
-                first,
-                b.len(),
-                zstd::bulk::compress(&b, level).expect("compress"),
+                block.first,
+                bytes.len(),
+                zstd::bulk::compress(&bytes, level).expect("compress"),
             )
         })
         .collect();
