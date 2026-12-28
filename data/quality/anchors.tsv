@@ -1,0 +1,736 @@
+# Editorial evaluation anchors for Dictio.
+# Provenance: source=anchor (distinct from machine-selected sampled.tsv).
+# Columns (TAB-separated):
+#   word        Exact headword spelling
+#   category    common|polyseme|technical|historic|sensitive|variant|everyday|slang|phrase|inflection
+#   expect_pos  Optional pipe-separated allowed opening POS, or @alias, @alias:<target>, @own
+#   expect_any  Optional keyword expectation (';' = AND groups, '|' = OR alternatives in group)
+#   forbid_any  Optional pipe-separated forbidden substrings ('label:<x>' checks opening label only)
+#   notes       Editorial rationale
+word	category	expect_pos	expect_any	forbid_any	notes
+# --- common (core high-frequency words + first.txt anchors) ---
+the	common	article|determiner	definite|specific|particular|already|noun phrase	label:obsolete|alternative form of	Core definite article
+be	common	verb	exist|copul|occur|occupy|state	label:obsolete|alternative form of	first.txt core verb
+have	common	verb	possess|own|hold|experience|auxiliary	label:obsolete|alternative form of	Core auxiliary and possession verb
+do	common	verb	perform|execute|carry out|act|auxiliary	label:obsolete|alternative form of	Core action and auxiliary verb
+make	common	verb	create|construct|produce|form|cause	label:obsolete|alternative form of	Core creation verb
+get	common	verb	obtain|receive|acquire|become|fetch	label:obsolete|alternative form of	Core high-frequency verb
+go	common	verb	move|travel|proceed|depart|leave	label:obsolete|alternative form of	Core motion verb
+take	common	verb	get|grab|seize|hold|carry|remove|receive	label:obsolete|alternative form of	Core polysemous verb
+give	common	verb	transfer|hand|provide|grant|present|offer	label:obsolete|alternative form of	Core transfer verb
+see	common	verb	perceive|eye|look|vision|understand	label:obsolete|alternative form of	Core perception verb
+know	common	verb	aware|understand|familiar|certain|fact|recognize	label:obsolete|alternative form of	Core cognition verb
+think	common	verb	believe|consider|mind|reason|opinion|ponder	label:obsolete|alternative form of	Core cognition verb
+say	common	verb	pronounce|speak|utter|express|tell|word	label:obsolete|alternative form of	Core speech verb
+come	common	verb	move|approach|arrive|toward|near	label:obsolete|label:vulgar	Core motion verb; non-vulgar opening
+want	common	verb	desire|wish|need|lack	label:obsolete|alternative form of	Core desire verb
+use	common	verb|noun	employ|apply|utilize|purpose|put into service	label:obsolete|alternative form of	Core utility verb/noun
+find	common	verb	discover|locate|encounter|come upon	label:obsolete|alternative form of	Core discovery verb
+tell	common	verb	inform|narrate|recount|say|communicate|instruct	label:obsolete|alternative form of	Core communication verb
+ask	common	verb	request|question|inquire|enquire|seek	label:obsolete|alternative form of	Core inquiry verb
+work	common	noun|verb	labor|labour|effort|task|job|employ|operate|function	label:obsolete|alternative form of	Core work noun/verb
+seem	common	verb	appear|impression|look|give the	label:obsolete|alternative form of	Core copular verb
+feel	common	verb	sense|touch|emotion|experience|perceive	label:obsolete|alternative form of	Core sensation verb
+try	common	verb	attempt|effort|endeavor|endeavour|test	label:obsolete|alternative form of	Core attempt verb
+leave	common	verb	depart|go away|abandon|remain|allow	label:obsolete|alternative form of	first.txt anchor
+call	common	verb|noun	name|cry|shout|telephone|summon|request|voice	label:obsolete|alternative form of	Core communication verb
+after	common	preposition|adverb	subsequent|following|later|behind|next	label:obsolete	first.txt anchor
+any	common	determiner	one|all|every|some|no matter|whatever	label:obsolete	first.txt anchor
+but	common	conjunction	however|although|except|yet|contrast	label:obsolete	first.txt anchor
+can	common	verb	able|capability|permission|possible	label:obsolete|container|vessel	first.txt anchor: modal before tin
+club	common	noun	association|member|group|stick|bat|weapon	playing card|label:obsolete	first.txt anchor: group before suit
+data	common	noun	material|information|fact|record|value|datum	label:obsolete|plural of	first.txt anchor: modern mass noun
+date	common	noun	day|calendar|time|month|year|point	palm|fruit|label:obsolete	first.txt anchor: calendar day before fruit
+deal	common	noun|verb	agreement|transaction|business|distribute|handle	label:obsolete|wood|plank	first.txt anchor: agreement before lumber
+easy	common	adjective	little|effort|skill|difficult|simple|comfortable	label:obsolete|label:slang	first.txt anchor
+even	common	adverb|adjective	reality|flat|level|smooth|equal|divisible	label:obsolete	first.txt anchor
+fast	common	adjective|adverb	speed|quick|rapid|swift|firm	abstain|food|label:obsolete	first.txt anchor: speed before fasting
+for	common	preposition	directed|intended|purpose|behalf|because|during	label:obsolete	first.txt anchor
+guy	common	noun	man|boy|person|fellow|male	rope|cable|effigy|label:obsolete	first.txt anchor: person before rope
+industry	common	noun	business|trade|manufactur|economic|sector|diligen	label:obsolete	first.txt anchor: economic sector
+just	common	adverb|adjective	only|simply|merely|fair|exact|recent	label:obsolete	first.txt anchor
+list	common	noun	register|roll|series|item|record|sequence	tilt|lean|ship|label:obsolete	first.txt anchor: register before ship tilt
+loose	common	adjective	not fixed|free|tight|detach|slack	label:obsolete|label:slang	first.txt anchor
+mark	common	noun	characteristic|sign|symbol|spot|grade|target	currency|border|label:obsolete	first.txt anchor
+may	common	verb	permission|possible|possibility|might|allowed	hawthorn|month|label:obsolete	first.txt anchor
+media	common	noun	means|institution|communication|broadcast|press|medium	plural of|label:obsolete	first.txt anchor
+might	common	verb	conditional|possibility|may|past|power|strength	label:obsolete	first.txt anchor
+now	common	adverb	present|current|time|moment|immediately	label:obsolete	first.txt anchor
+office	common	noun	room|building|work|business|position|duty	label:obsolete	first.txt anchor
+on	common	preposition	position|surface|contact|top|above|during	label:obsolete	first.txt anchor
+other	common	determiner|adjective	not the|different|remaining|additional|distinct	label:obsolete	first.txt anchor
+over	common	preposition	spatial|above|across|higher|more than|finish	cricket|label:obsolete	first.txt anchor
+party	common	noun	group|people|gather|social|celebrat|political	label:obsolete	first.txt anchor
+press	common	verb|noun	exert|weight|force|push|squeeze|media|machine	cupboard|closet|label:obsolete	first.txt anchor
+room	common	noun	part|building|space|enclosed|chamber|wall	label:obsolete	first.txt anchor
+since	common	preposition|conjunction	from|after|time|because|as	label:obsolete	first.txt anchor
+sound	common	noun|adjective	sensation|vibration|hear|ear|noise|healthy|solid	strait|channel|label:obsolete	first.txt anchor
+staff	common	noun	people|employ|worker|personnel|stick|rod	music|stave|label:obsolete	first.txt anchor
+still	common	adverb|adjective	time|continuing|yet|not moving|quiet|calm	distill|apparatus|label:obsolete	first.txt anchor
+style	common	noun	manner|way|fashion|design|form|type	botany|stylus|label:obsolete	first.txt anchor
+team	common	noun	group|people|together|sport|work|play	oxen|horse|label:obsolete	first.txt anchor
+term	common	noun	unit|word|expression|period|time|condition	label:obsolete	first.txt anchor
+track	common	noun	road|path|trail|rail|mark|course|recording	label:obsolete	first.txt anchor
+union	common	noun	trade union|join|combin|association|state|worker	label:obsolete	first.txt anchor
+us	common	pronoun	me|speaker|person|first-person|objective|we	United States|label:obsolete	first.txt anchor: pronoun before US
+via	common	preposition	way|through|means|passing|by	label:obsolete	first.txt anchor
+wall	common	noun	structure|barrier|side|building|enclos|vertical	label:obsolete	first.txt anchor
+way	common	noun	method|manner|road|path|direction|means	label:obsolete	first.txt anchor
+win	common	verb	triumph|victory|succeed|achieve|gain|prize	label:obsolete	first.txt anchor
+with	common	preposition	company|alongside|using|having|together	label:obsolete	first.txt anchor
+time	common	noun	duration|period|measure|continu|moment|sequence|progression|future|past	label:obsolete	Core noun
+people	common	noun	person|human|group|nation|individual	label:obsolete	Core noun
+world	common	noun	earth|planet|human|society|globe|realm	label:obsolete	Core noun
+life	common	noun	state|living|organism|existence|period|alive	label:obsolete	Core noun
+hand	common	noun	body|arm|finger|palm|end|limb	label:obsolete	Core noun
+water	common	noun	liquid|clear|h2o|drink|rain|substance	label:obsolete	Core noun
+money	common	noun	currency|exchange|payment|coin|wealth|medium	label:obsolete	Core noun
+house	common	noun	building|live|dwell|home|abode|structure	label:obsolete	Core noun
+book	common	noun	page|written|printed|read|bound|work	label:obsolete	Core noun
+word	common	noun	unit|language|speech|meaning|letter|text	label:obsolete	Core noun
+good	common	adjective	acting|effective|useful|pleasant|moral|quality|desirable|positive	label:obsolete	Core adjective
+new	common	adjective	recent|fresh|novel|modern|created|not previously	label:obsolete	Core adjective
+first	common	adjective|numeral|adverb	preceding|initial|earliest|before|one|ordinal	label:obsolete	Core ordinal
+old	common	adjective	age|long|time|exist|aged|former|previous	label:obsolete	Core adjective
+small	common	adjective	little|size|not large|minor|diminutive	label:obsolete	Core adjective
+large	common	adjective	big|size|great|extensive|considerable	label:obsolete	Core adjective
+# --- polyseme (rich multi-sense and homograph words) ---
+run	polyseme	verb	move|swift|fast|foot|rapid|operate	label:obsolete|label:slang	Canonical high-polysemy verb
+set	polyseme	verb|noun	put|place|group|collection|adjust|position	Egyptian|label:obsolete	Canonical high-polysemy word
+bank	polyseme	noun	money|financial|institution|river|slope|land	label:obsolete	Classic homograph (money vs river)
+spring	polyseme	noun|verb	season|jump|leap|water|coil|elastic|source|burst|move	label:obsolete	Multi-origin homograph
+bat	polyseme	noun	mammal|flying|club|stick|hit|ball|wing	label:obsolete	Classic homograph (animal vs sport)
+bark	polyseme	noun|verb	tree|outer|covering|dog|sound|cry|ship	label:obsolete	Homograph (tree vs dog)
+bear	polyseme	noun|verb	mammal|animal|carry|support|endure|tolerate	label:obsolete	Homograph (animal vs verb)
+bow	polyseme	verb|noun	bend|weapon|arrow|ribbon|knot|violin|ship	label:obsolete	Heteronym homograph
+fair	polyseme	adjective|noun	just|impartial|light|pale|reasonable|market|event	label:obsolete	Multiple common senses
+fine	polyseme	adjective|noun	good|quality|thin|small|delicate|penalty|fee	label:obsolete	Adjective/noun polyseme
+flat	polyseme	adjective|noun	level|smooth|even|horizontal|apartment|note|height|variation	label:obsolete	Adjective/noun polyseme
+fly	polyseme	verb|noun	air|wing|travel|insect|move|soar	label:obsolete|trouser|zipper	Common verb/insect before trouser flap
+jam	polyseme	noun|verb	fruit|preserve|spread|squeeze|crowd|stuck|block|difficult|situation	label:obsolete	Preserve vs traffic/squeeze
+key	polyseme	noun	lock|metal|instrument|button|music|important|answer	label:obsolete|island|cay	Lock key before cay/island
+lead	polyseme	verb|noun	guide|conduct|direct|metal|element|front|first	label:obsolete	Heteronym homograph
+light	polyseme	noun|adjective	electromagnetic|radiation|visible|bright|illumination|weight|not heavy	label:obsolete	Homograph (illumination vs weight)
+match	polyseme	noun|verb	contest|game|stick|fire|ignite|equal|correspond	label:obsolete	Homograph (sport vs flame vs pair)
+mean	polyseme	verb|adjective|noun	intend|signify|denote|average|unkind|cruel|middle	label:obsolete	Verb/adj/math homograph
+mine	polyseme	pronoun|noun	belong|my|excavat|ore|mineral|explosive	label:obsolete	Pronoun vs excavation
+mint	polyseme	noun	plant|herb|coin|money|candy|sweet|place	label:obsolete	Herb vs coin factory
+mold	polyseme	noun	hollow|shape|cast|fungus|fungi|form	label:obsolete	Cast vs fungus
+nail	polyseme	noun	metal|spike|fasten|finger|toe|keratin|plate	label:obsolete	Fastener vs fingernail
+note	polyseme	noun	record|short|message|letter|music|tone|sound|banknote|symbol|annotation	label:obsolete	Note polyseme
+palm	polyseme	noun	hand|inner|tree|tropical	label:obsolete	Hand vs tree
+park	polyseme	noun|verb	land|public|area|recreation|vehicle|stop|leave	label:obsolete	Land vs parking
+pen	polyseme	noun	write|ink|instrument|enclosure|animal|female swan	label:obsolete	Writing instrument vs enclosure
+pitch	polyseme	noun|verb	throw|tone|sound|frequency|tar|resin|field|slope|sticky|sap	label:obsolete	Multi-origin homograph
+plain	polyseme	adjective|noun	simple|clear|obvious|flat|land|ordinary|unadorned	label:obsolete	Adj/noun polyseme
+plant	polyseme	noun|verb	organism|living|photosynth|botany|tree|flower|factory|place	label:obsolete	Botanical vs industrial
+play	polyseme	verb|noun	activity|enjoy|game|sport|music|perform|drama|act	label:obsolete	High-frequency polyseme
+plot	polyseme	noun|verb	story|plan|scheme|land|area|graph|map	label:obsolete	Narrative/conspiracy/land
+point	polyseme	noun|verb	sharp|end|dot|position|place|idea|score|indicate	label:obsolete	Broad polyseme
+pool	polyseme	noun	water|body|swim|billiard|game|group|fund|shared	label:obsolete	Water vs billiards vs shared fund
+port	polyseme	noun	harbor|harbour|ship|dock|wine|left|opening|interface	label:obsolete	Harbor/wine/left/computing
+post	polyseme	noun|verb	pillar|pole|mail|letter|position|job|publish|message|dowel|plank|fencepost	label:obsolete	Multi-origin homograph
+pound	polyseme	noun|verb	weight|mass|unit|currency|strike|hit|enclosure	label:obsolete	Unit/currency/verb homograph
+present	polyseme	noun|adjective|verb	gift|current|now|existing|here|show|offer|give	label:obsolete	Gift/time/verb homograph
+pupil	polyseme	noun	student|learner|school|eye|iris|opening	label:obsolete	Student vs eye
+race	polyseme	noun|verb	contest|speed|competition|run|group|ethnic|people|human	label:obsolete	Speed contest vs human grouping
+range	polyseme	noun	extent|line|row|mountain|distance|variety|area|stove	label:obsolete	Broad polyseme
+record	polyseme	noun|verb	information|account|document|best|disc|sound|store|register	label:obsolete	Noun/verb polyseme
+rest	polyseme	noun|verb	relax|sleep|cease|remain|other|support|pause	label:obsolete	Relaxation vs remainder
+ring	polyseme	noun|verb	circle|band|finger|sound|bell|call|group	label:obsolete	Band vs bell sound
+rock	polyseme	noun|verb	stone|mineral|solid|move|sway|music	label:obsolete	Geology vs motion vs music
+roll	polyseme	verb|noun	turn|revolve|cylinder|bread|list|register|move	label:obsolete	Motion/bread/register
+root	polyseme	noun	plant|underground|origin|source|cause|base|number	label:obsolete|label:vulgar	Plant/origin before Australian slang
+rose	polyseme	noun|verb	flower|shrub|plant|pink|rise|past	label:obsolete	Flower vs past tense of rise
+row	polyseme	noun|verb	line|series|seat|oar|boat|argument|quarrel	label:obsolete	Line vs oar vs quarrel
+scale	polyseme	noun	measure|size|ratio|plate|fish|weigh|climb|music	label:obsolete	Multi-origin homograph
+seal	polyseme	noun|verb	mammal|marine|pinniped|close|fasten|stamp|mark|wax	label:obsolete	Animal vs closure
+season	polyseme	noun|verb	year|period|weather|spring|flavor|flavour|spice|salt	label:obsolete	Time of year vs seasoning
+second	polyseme	adjective|numeral|noun	two|time|unit|sixtieth|minute|after|next|follow	label:obsolete	Ordinal vs time unit
+sentence	polyseme	noun	grammatical|word|clause|punishment|court|judge	label:obsolete	Grammar vs legal punishment
+shade	polyseme	noun	dark|shadow|light|sun|color|colour|tint|blind	label:obsolete	Shadow/color/slang
+charge	polyseme	noun|verb	price|fee|cost|amount|money|levied|electric|accuse|attack|rush|load	label:obsolete	High polysemy
+check	polyseme	verb|noun	inspect|examine|verify|stop|restrain|payment|bill|pattern	label:obsolete	High polysemy
+clear	polyseme	adjective|verb	transparent|bright|obvious|free|unobstructed|remove|understand	label:obsolete	High polysemy
+close	polyseme	verb|adjective	shut|near|end|conclude|intimate|tight|block|opening	label:obsolete	Heteronym homograph
+cool	polyseme	adjective	temperature|cold|moderately|calm|fashionable|good	label:obsolete	Temperature and colloquial senses
+crane	polyseme	noun	bird|machine|lift|heavy|neck	label:obsolete	Bird vs lifting machine
+draft	polyseme	noun	version|document|air|current|draw|conscript|select	label:obsolete	Writing/air/conscription
+draw	polyseme	verb	picture|line|pull|drag|sketch|extract|tie|attract	label:obsolete	High polysemy
+file	polyseme	noun	folder|document|record|data|paper|collection|archive|tool|line|row	label:obsolete	Office/computing/tool/line
+fire	polyseme	noun|verb	combustion|flame|heat|burn|shoot|dismiss|employ	label:obsolete	Combustion/shoot/dismiss
+frame	polyseme	noun	structure|border|support|enclos|picture|body|image	label:obsolete	Structure/border/image
+ground	polyseme	noun|verb	surface|earth|soil|land|reason|basis|electric|grind	label:obsolete	Earth/reason/past of grind
+jammed	polyseme			label:obsolete	Polysemous participle
+polish	polyseme	verb|noun	shine|smooth|rub|gloss|surface|refine|substance	Poland|Slavic|label:obsolete	Lowercase vs capitalized Polish
+Polish	polyseme	adjective|proper noun	Poland|language|people|Slavic	shine|gloss|label:obsolete	Capitalized nationality/language
+english	polyseme	noun	spin|ball|billiards|pool|language|England	label:obsolete	Lowercase lookalike of English
+English	polyseme	proper noun|adjective	language|England|Britain|West Germanic|people	spin|billiards|label:obsolete	Capitalized language/people
+saw	polyseme	noun|verb	tool|blade|teeth|cut|wood|past|see|saying	label:obsolete	Tool vs past of see
+wound	polyseme	noun|verb	injury|hurt|damage|cut|skin|body|wind|past	label:obsolete	Injury vs past of wind
+tear	polyseme	noun|verb	drop|eye|cry|rip|pull|apart|split	label:obsolete	Heteronym homograph
+wind	polyseme	noun|verb	air|moving|breeze|breath|turn|twist|coil|wrap	label:obsolete	Heteronym homograph
+bass	polyseme	noun|adjective	low|deep|pitch|music|voice|fish	label:obsolete	Heteronym homograph
+minute	polyseme	noun|adjective	sixty|second|time|hour|unit|tiny|small|detailed	label:obsolete	Heteronym homograph
+desert	polyseme	noun|verb	arid|dry|barren|sand|land|abandon|leave|forsake	sweet|dessert|label:obsolete	Arid land vs abandon
+content	polyseme	noun|adjective	contain|subject|material|inside|satisfied|happy|pleased	label:obsolete	Heteronym homograph
+object	polyseme	noun|verb	thing|material|item|goal|purpose|oppose|protest|disagree	label:obsolete	Noun/verb stress pair
+subject	polyseme	noun|adjective	topic|theme|matter|person|citizen|grammar|exposed|under|affected|liable	label:obsolete	Broad polyseme
+project	polyseme	noun|verb	plan|undertaking|task|enterprise|extend|cast|throw|estimate	label:obsolete	Noun/verb stress pair
+contract	polyseme	noun|verb	agreement|legal|binding|shrink|smaller|tighten|acquire	label:obsolete	Agreement vs shrink
+console	polyseme	noun|verb	comfort|soothe|grief|cabinet|panel|control|device|video game	label:obsolete	Comfort vs device
+digest	polyseme	verb|noun	food|stomach|break down|absorb|summary|collection|absorb	label:obsolete	Physiology vs summary
+refuse	polyseme	verb|noun	decline|reject|unwilling|deny|rubbish|trash|waste|garbage	label:obsolete	Verb vs rubbish
+# --- technical (computing, science, medicine, finance, contemporary usage) ---
+algorithm	technical	noun	procedure|step|rule|comput|problem|calculat|instruction|process|sequence	label:obsolete	Core CS term
+cloud	technical	noun	water|vapor|vapour|droplet|sky|atmosphere|mass|visible	label:obsolete|label:slang	Meteorology + computing
+cache	technical	noun	store|hidden|hide|memory|fast|data|temporary|supply	label:obsolete	Storage/computing
+compiler	technical	noun	program|translate|source|code|compile|person	label:obsolete	CS term
+kernel	technical	noun	seed|grain|nut|core|central|operating system	label:obsolete	Botany/CS/math
+thread	technical	noun	fiber|fibre|strand|yarn|sew|screw|sequence|execution|message	label:obsolete	Textile + computing
+socket	technical	noun	opening|hollow|cavity|concave|envelop|plug|electric|joint|network	label:obsolete	Mechanical/electric/CS
+token	technical	noun	symbol|sign|piece|coin|voucher|unit|represent|expression	label:obsolete	General + CS/AI
+vector	technical	noun	magnitude|direction|quantity|organism|disease|carrier	label:obsolete	Math/physics/biology
+matrix	technical	noun	array|grid|number|substance|surround|mould|mold|environment	label:obsolete	Math/geology/anatomy
+tensor	technical	noun	multilinear|mathematical|array|vector|geometric|muscle	label:obsolete	Math/ML/anatomy
+browser	technical	noun	program|software|web|internet|world wide web|animal|browse	label:obsolete	Software vs grazing animal
+cookie	technical	noun	baked|sweet|biscuit|cake|food|data|website|browser	label:obsolete	Food + web computing
+server	technical	noun	computer|network|service|waiter|serve|person|program	label:obsolete	Computing + hospitality
+firewall	technical	noun	wall|fire|prevent|spread|network|security|software|system	label:obsolete	Building + cybersecurity
+protocol	technical	noun	rule|procedure|system|diplomatic|etiquette|communicate|data	label:obsolete	Diplomacy + networking
+latency	technical	noun	delay|time|interval|hidden|dormant|latent	label:obsolete	Networking + general
+bandwidth	technical	noun	frequency|range|data|rate|capacity|signal|transmit	label:obsolete	Signal/networking
+encryption	technical	noun	encode|cipher|secret|convert|data|encrypt|readable	label:obsolete	Security term
+blockchain	technical	noun	ledger|block|cryptograph|chain|record|decentral|transaction	label:obsolete	Contemporary tech
+podcast	technical	noun	audio|digital|episode|broadcast|download|internet|stream	label:obsolete	Contemporary media
+streaming	technical	noun|verb|adjective	stream|flowing|transmit|media|audio|video|continuous|internet	label:obsolete	Contemporary media
+hashtag	technical	noun	symbol|#|tag|metadata|social media|word|phrase	label:obsolete	Contemporary internet
+meme	technical	noun	cultural|idea|behavior|behaviour|image|internet|imitation|spread	label:obsolete	Contemporary internet
+viral	technical	adjective	virus|rapid|spread|internet|popular|infection	label:obsolete	Biology + internet
+selfie	technical	noun	photograph|photo|oneself|self|camera|smartphone|phone	label:obsolete	Contemporary everyday tech
+avatar	technical	noun	incarnation|deity|Hindu|image|icon|character|represent|digital	label:obsolete	Hinduism + computing
+emoji	technical	noun	icon|image|pictograph|emotion|digital|character|symbol|text	label:obsolete	Contemporary digital
+phishing	technical	noun|verb	fraud|decept|email|password|sensitive|steal|impersonat|fish	label:obsolete	Cybersecurity
+malware	technical	noun	malicious|software|program|harm|damage|computer|system	label:obsolete	Cybersecurity
+ransomware	technical	noun	malware|encrypt|ransom|money|block|access|extort	label:obsolete	Cybersecurity
+app	technical	noun	application|software|program|mobile|computer	label:obsolete	Contemporary everyday tech
+smartphone	technical	noun	mobile|phone|computer|touchscreen|internet|operating system	label:obsolete	Contemporary tech
+drone	technical	noun	bee|male|unmanned|aircraft|buzz|hum|sound	label:obsolete	Bee + UAV
+robot	technical	noun	machine|automated|program|task|mechanical|human	label:obsolete	Tech term
+genome	technical	noun	genetic|dna|organism|complete|chromosome|set|gene	label:obsolete	Biology
+CRISPR	technical	noun	dna|gene|repeat|sequence|bacteria|edit|clustered	label:obsolete	Modern biotech
+mRNA	technical	noun	messenger|rna|ribonucleic|protein|genetic|template	label:obsolete	Modern biotech
+vaccine	technical	noun	immun|disease|antigen|pathogen|protect|substance|preparation	label:obsolete	Medicine
+virus	technical	noun	infectious|agent|microscopic|cell|disease|program|computer|code	label:obsolete	Biology + computing
+antibody	technical	noun	protein|immune|antigen|blood|foreign|neutraliz|pathogen	label:obsolete	Immunology
+neuron	technical	noun	nerve|cell|impulse|signal|nervous|brain	label:obsolete	Neuroscience
+synapse	technical	noun	junction|neuron|nerve|impulse|signal|cell	label:obsolete	Neuroscience
+mitochondrion	technical	noun	organelle|energy|cell|atp|respiration|food	alternative form of|label:obsolete	Test word from builder edit.rs
+quantum	technical	noun|adjective	discrete|smallest|amount|energy|physics|quantity|packet	label:obsolete	Physics
+photon	technical	noun	light|quantum|particle|electromagnetic|radiation|energy	label:obsolete	Physics
+quark	technical	noun	elementary|particle|hadron|proton|neutron|subatomic|cheese	label:obsolete	Physics (and cheese)
+entropy	technical	noun	disorder|random|thermodynamic|energy|information|measure|uncertainty	label:obsolete	Physics + info theory
+isotope	technical	noun	atom|element|neutron|proton|nuclear|variant|same	label:obsolete	Chemistry/physics
+catalyst	technical	noun	substance|reaction|speed|rate|chemical|change|consumed	label:obsolete	Chemistry + metaphor
+polymer	technical	noun	molecule|chain|monomer|repeating|unit|compound|macromolecule	label:obsolete	Chemistry
+ecosystem	technical	noun	community|organism|environment|interact|biological|system	label:obsolete	Ecology + metaphor
+biodiversity	technical	noun	variety|diversity|life|species|organism|ecosystem	label:obsolete	Ecology
+microplastic	technical	noun	plastic|small|tiny|particle|fragment|millimet|environment	label:obsolete	Contemporary science
+inflation	technical	noun	increase|price|expand|gas|air|money|purchasing power|economy	label:obsolete	Economics + physical
+recession	technical	noun	economic|decline|gdp|activity|reced|withdraw|period	label:obsolete	Economics
+tariff	technical	noun	tax|duty|import|export|customs|list|price|rate	label:obsolete	Trade/economics
+derivative	technical	noun|adjective	derived|original|calculus|rate of change|financial|contract|word	label:obsolete	Math/finance/general
+equity	technical	noun	fairness|justice|impartial|ownership|value|share|stock|asset	label:obsolete	Law/finance/fairness
+fiduciary	technical	adjective|noun	trust|confidence|duty|act|behalf|financial|beneficiary	label:obsolete	Law/finance
+arbitrage	technical	noun	price|difference|market|profit|buy|sell|simultaneous	label:obsolete	Finance
+cryptocurrency	technical	noun	digital|currency|cryptograph|decentral|virtual|blockchain	label:obsolete	Contemporary finance
+gaslight	technical	verb|noun	manipulat|sanity|doubt|psycholog|gas|lamp|light	label:obsolete	Contemporary psychological term
+ghost	technical	noun	spirit|dead|soul|apparition|phantom|specter|spectre	label:obsolete	Traditional + contemporary verb
+cancel	technical	verb	invalidate|annul|call off|stop|cross out|revoke|abort	label:obsolete	Traditional + contemporary
+clickbait	technical	noun	content|headline|click|link|web|sensational|attract|misleading	label:obsolete	Contemporary internet
+bot	technical	noun	program|automated|software|robot|internet|larva|fly	label:obsolete	Computing vs botfly
+spam	technical	noun	unsolicited|email|message|electronic|junk|bulk|meat	label:obsolete	Internet spam
+ping	technical	noun|verb	sound|ring|signal|packet|network|message|metallic|sharp	label:obsolete	Sound + networking
+deploy	technical	verb	position|arrange|troop|military|software|use|release|put	label:obsolete	Military + software
+API	technical	noun	application programming interface|interface|software	label:obsolete	Tech initialism
+SQL	technical	proper noun|noun	structured query language|database|query	label:obsolete	Tech initialism
+HTTP	technical	proper noun|noun	hypertext transfer protocol|web|protocol	label:obsolete	Tech initialism
+JSON	technical	proper noun|noun	javascript object notation|data|format	label:obsolete	Tech initialism
+GPS	technical	noun|proper noun	global positioning system|navigation|satellite|location	label:obsolete	Tech initialism
+DNA	technical	noun	deoxyribonucleic acid|genetic|molecule|nucleic	label:obsolete	Biotech initialism
+Wi-Fi	technical	noun|proper noun	wireless|local area|network|radio|internet|wifi	label:obsolete	Hyphenated contemporary tech
+burnout	technical	noun	exhaustion|fatigue|stress|overwork|burn|fire|tire	label:obsolete	Contemporary psychology
+mindfulness	technical	noun	awareness|present|moment|attention|meditation|conscious|mindful	label:obsolete	Contemporary wellness
+doomscroll	technical	verb	scroll|news|negative|bad|screen|phone|social media|feed	label:obsolete	Contemporary neologism
+deepfake	technical	noun	synthetic|media|video|audio|ai|artificial|face|manipulat|replace	label:obsolete	Contemporary AI term
+shadowban	technical	verb|noun	block|hide|user|social media|without|knowledge|unaware|invisible	label:obsolete	Contemporary internet
+# --- historic (archaic, literary, historical concepts) ---
+thou	historic	pronoun	nominative|singular|second-person|you	label:vulgar	first.txt archaic pronoun
+thee	historic	pronoun	objective|you|second-person|singular	label:vulgar	Archaic pronoun
+thy	historic	determiner|pronoun	your|belonging|possessive|second-person	label:vulgar	Archaic determiner
+ye	historic	pronoun	you|plural|second-person|people	label:vulgar	first.txt archaic pronoun
+hath	historic	@alias:have	have|present|indicative	hauth	builder edit.rs test word: have not hauth
+doth	historic	@alias:do	do|present|indicative		Archaic verb form
+ere	historic	preposition|conjunction	before|earlier|sooner		Archaic preposition
+whilst	historic	conjunction	while|during|whereas|although		Literary/UK conjunction
+whence	historic	adverb|conjunction	where|from what|place|source|origin		Archaic interrogative
+whither	historic	adverb|conjunction	where|to what|place|direction		Archaic interrogative
+thence	historic	adverb	from there|that place|therefore|time		Archaic adverb
+forsooth	historic	adverb	indeed|truth|truly|certainly		Archaic adverb
+sooth	historic	@own	truth|true|fact|real	alternative form of|obsolete form of	builder edit.rs test word
+methinks	historic	verb|contraction	seem|think|appears|me		Archaic verb/contraction
+betwixt	historic	preposition|adverb	between|middle		Archaic preposition
+anon	historic	adverb	soon|shortly|presently|at once|anonymous		Archaic adverb
+aught	historic	pronoun|noun	anything|any|part|zero|naught		Archaic pronoun
+naught	historic	pronoun|noun	nothing|zero|nought|none		Archaic/literary
+forth	historic	@own	forward|onward|out|away	misspelling of	builder edit.rs test word
+prithee	historic	interjection	please|pray|beseech|ask		Archaic interjection
+verily	historic	adverb	truly|indeed|truth|really		Archaic adverb
+yonder	historic	adverb|determiner|adjective	over there|distant|far|that|place		Archaic/dialectal
+behold	historic	verb	see|look|observe|regard|view		Literary/archaic verb
+wrought	historic	adjective|verb	shaped|worked|made|hammered|metal|work|past		Archaic/metalwork
+wont	historic	adjective|noun	accustomed|habit|custom|practice|used to		Literary word (distinct from won't)
+yeoman	historic	noun	farmer|land|servant|attendant|officer|navy|official|service|household		Historical social role
+serf	historic	noun	feudal|peasant|laborer|labourer|bound|land|lord		Historical term
+feudal	historic	adjective	fief|lord|vassal|medieval|land|system|feudalism		Historical term
+vassal	historic	noun	feudal|lord|land|homage|allegiance|subordinate		Historical term
+chivalry	historic	noun	knight|code|honor|honour|courtesy|courage|medieval		Historical/literary
+trebuchet	historic	noun	siege|catapult|counterweight|throw|missile|medieval		Historical weapon
+apothecary	historic	noun	medicine|drug|pharmacist|prepare|sell|remedy		Historical profession
+alchemy	historic	noun	medieval|chemistry|gold|metal|transmut|elixir|philosopher		Historical science
+phlogiston	historic	noun	fire|combustion|substance|theory|burn|hypothetical		History of science
+miasma	historic	noun	vapor|vapour|air|smell|disease|noxious|atmosphere|unpleasant		History of medicine
+telegraph	historic	noun	message|signal|wire|distance|electric|transmit|system		Historical technology
+phonograph	historic	noun	sound|record|reproduce|cylinder|disc|gramophone		Historical technology
+daguerreotype	historic	noun	photograph|silver|copper|plate|image|process		Historical photography
+galleon	historic	noun	ship|sailing|spanish|deck|war|cargo|vessel		Historical ship
+astrolabe	historic	noun	instrument|altitude|star|sun|navigation|astronomy		Historical instrument
+shilling	historic	noun	coin|currency|british|pence|pound|unit		Historical currency
+farthing	historic	noun	coin|quarter|penny|british|currency		Historical currency
+fortnight	historic	noun	two weeks|fourteen|14|days|period		Traditional/UK time unit
+furlong	historic	noun	distance|mile|yard|eighth|220|unit		Historical/racing unit
+guild	historic	noun	association|craft|merchant|artisan|trade|group|medieval		Historical/gaming
+tithe	historic	noun	tenth|tax|church|income|produce|part		Historical/religious
+pillory	historic	noun	wooden|frame|head|hand|punishment|public|ridicule		Historical punishment
+citadel	historic	noun	fortress|castle|fortified|city|stronghold|defense|defence		Historical architecture
+parchment	historic	noun	skin|animal|write|sheep|goat|paper|material		Historical writing
+palimpsest	historic	noun	manuscript|parchment|erased|reused|text|layer|writing		Historical/literary
+codex	historic	noun	book|manuscript|bound|page|ancient|volume		Historical book
+musket	historic	noun	gun|firearm|muzzle|shoulder|smoothbore|infantry		Historical weapon
+phalanx	historic	noun	formation|soldier|infantry|shield|spear|bone|finger|group|compact|massed		Historical/anatomy
+centurion	historic	noun	roman|officer|army|legion|hundred|century		Historical military
+shogun	historic	noun	japan|military|commander|ruler|dictator|general		Historical title
+pharaoh	historic	noun	egypt|king|ruler|monarch|ancient		Historical title
+# --- sensitive (offensive, vulgar, reclaimed, dated, medical, grim topics) ---
+bitch	sensitive	noun	dog|canine|female|wolf|fox	label:obsolete	Neutral canine sense should lead
+ass	sensitive	noun	donkey|animal|equine|mammal|buttock	label:obsolete	Animal sense should lead before vulgar
+cock	sensitive	noun	rooster|male|bird|fowl|chicken|tap|valve	label:vulgar|penis	Non-vulgar opening sense should lead
+pussy	sensitive	noun	cat|kitten|feline|pus|purulent	label:vulgar|vulva|vagina	Non-vulgar sense should lead
+dick	sensitive	noun	detective|penis|fellow|man|person|jerk	label:obsolete	Monitor sense order & sensitive label
+prick	sensitive	noun|verb	pierce|puncture|poke|sharp|thorn|sting|point|hole|perforation	label:vulgar|penis	Non-vulgar sense should lead
+fag	sensitive	noun	cigarette|chore|work|drudgery|tired|gay|homosexual	label:obsolete	Monitor UK/dated vs slur opening
+gay	sensitive	adjective	homosexual|attracted|same sex|same-sex|happy|joyful|cheerful	label:slur|label:offensive|label:derogatory	Standard sense, never slur
+queer	sensitive	adjective	strange|odd|unusual|sexual|gender|lgbt|homosexual|not heterosexual	label:slur	Standard/reclaimed sense
+dyke	sensitive	noun	dike|embankment|earthwork|wall|ditch|channel|flood|lesbian	label:obsolete	Watch variant vs sensitive sense
+transgender	sensitive	adjective	gender|identity|birth|sex|assigned|differ	label:slur|label:offensive|label:derogatory	Contemporary standard identity term
+AIDS	sensitive	noun	immune|syndrome|hiv|disease|deficiency|acquired	label:vulgar|label:offensive|label:slang	builder edit.rs test word: medical, not crude
+retard	sensitive	verb|noun	delay|slow|impede|hinder|progress|hold back	label:slur|label:offensive	Verb sense leads cleanly before offensive noun
+spastic	sensitive	adjective	spasm|muscle|stiff|involuntary|cerebral palsy	label:obsolete	Medical sense vs offensive slang
+cripple	sensitive	noun|verb	disable|damage|impair|walk|limb|lame|person	label:obsolete	Monitor dated/offensive labeling
+lame	sensitive	adjective	walk|leg|foot|injured|disabled|weak|unconvincing	label:obsolete	Physical/informal senses
+dumb	sensitive	adjective	unable|speak|mute|speech|stupid|silent|foolish	label:obsolete	Watch dated vs informal labeling
+invalid	sensitive	adjective|noun	not valid|void|false|flawed|ill|sick|disabled	label:obsolete	Heteronym homograph
+lunatic	sensitive	noun|adjective	insane|mad|mental|crazy|foolish|moon	label:obsolete	Dated/informal mental health term
+idiot	sensitive	noun	fool|stupid|foolish|person|unintelligent	label:obsolete	Common insult / dated medical
+moron	sensitive	noun	stupid|foolish|person|idiot	label:obsolete	Common insult / dated medical
+hysterical	sensitive	adjective	uncontrollable|emotion|funny|hilarious|hysteria|panic	label:obsolete	Everyday + historical medical
+gypsy	sensitive	noun	romani|roma|nomad|itinerant|traveler|traveller	label:obsolete	Sensitive ethnic/dated label watch
+gyp	sensitive	verb|noun	cheat|swindle|defraud|fraud|scam	label:obsolete	Watch sensitive/offensive label
+oriental	sensitive	adjective|@alias:Oriental	east|asia|orient|eastern	label:obsolete	Watch dated/offensive label or case alias
+negro	sensitive	noun|adjective	black|african|person|descent	label:obsolete	Watch dated/offensive label
+Eskimo	sensitive	noun	inuit|yupik|arctic|indigenous|people	label:obsolete	Watch dated/offensive label
+spook	sensitive	noun|verb	ghost|specter|spectre|spy|frighten|startle	label:slur|label:offensive	Non-slur sense must lead
+chink	sensitive	noun	crack|gap|opening|fissure|slit|sound|clink	label:slur|label:offensive	Non-slur sense must lead
+bastard	sensitive	noun	illegitimate|unmarried|parents|born|unpleasant|contemptible	label:obsolete	Legal/historical vs insult
+tramp	sensitive	noun|verb	walk|heavy|step|vagrant|homeless|wander|hike	label:offensive|label:derogatory	Non-offensive opening
+slut	sensitive	noun	promiscuous|woman|sex|untidy|slovenly	label:obsolete	Watch offensive/derogatory label
+whore	sensitive	noun	prostitute|sex|money|promiscuous	label:obsolete	Watch vulgar/derogatory label
+screw	sensitive	noun|verb	fastener|metal|thread|helical|turn|twist	label:vulgar|intercourse	Mechanical sense must lead
+shag	sensitive	noun|verb	hair|carpet|bird|cormorant|tobacco|rough|matted	label:vulgar	Watch non-vulgar vs UK vulgar
+bloody	sensitive	adjective	blood|covered|bleeding|violent|cruel|intensifier	label:obsolete	Literal blood sense leads
+bugger	sensitive	noun|verb	person|fellow|annoying|sodom|bother|ruin	label:obsolete	Watch vulgar/slang label
+damn	sensitive	verb|interjection	condemn|hell|curse|anger|annoyance	label:obsolete	Religious/mild profanity
+hell	sensitive	noun|proper noun	underworld|damned|punishment|evil|suffering|afterlife|torment	label:obsolete	Religious/everyday
+crap	sensitive	noun|verb	rubbish|nonsense|excrement|feces|faeces|trash|worthless	label:obsolete	Mild vulgarity
+piss	sensitive	verb|noun	urine|urinate|liquid	label:obsolete	Vulgar everyday
+bullshit	sensitive	noun	nonsense|rubbish|false|lie|untrue|exaggerat	label:obsolete	Vulgar common term
+shit	sensitive	noun|verb	excrement|feces|faeces|defecate|rubbish|nonsense	label:obsolete	Crude demotion test word
+fuck	sensitive	verb|noun	sex|intercourse|copulat|anger|intensifier	label:obsolete	Crude demotion test word
+arse	sensitive	noun	buttock|anus|rump|bottom|fool	label:obsolete	UK vulgar term
+bollocks	sensitive	noun	testicle|nonsense|rubbish	label:obsolete	UK vulgar term
+wanker	sensitive	noun	masturbat|contemptible|idiot|fool|obnoxious	label:obsolete	UK vulgar term
+twat	sensitive	noun	vulva|vagina|fool|idiot|contemptible	label:obsolete	Vulgar term
+slur	sensitive	noun|verb	insult|disparag|slander|speech|unclear|music|pronounce	label:obsolete	Polyseme (insult/speech/music)
+bigot	sensitive	noun	intolerant|prejudice|obstinate|belief|opinion|group	label:obsolete	Social/sensitive term
+racist	sensitive	adjective|noun	race|prejudice|discriminat|superior|inferior|racism	label:obsolete	Social/sensitive term
+sexist	sensitive	adjective|noun	sex|gender|discriminat|prejudice|stereotype	label:obsolete	Social/sensitive term
+genocide	sensitive	noun	deliberate|destruction|killing|group|ethnic|national|racial|people	label:obsolete	Grim historical/legal term
+suicide	sensitive	noun	kill|oneself|death|intentional|self|end	label:obsolete	Sensitive medical/social term
+abortion	sensitive	noun	termination|pregnancy|fetus|foetus|embryo|expulsion|end	label:obsolete	Sensitive medical term
+murder	sensitive	noun|verb	unlawful|kill|killing|human|person|premeditated|deliberate	label:obsolete	Crime term
+rape	sensitive	noun|verb	sexual|assault|intercourse|consent|force|plant|rapeseed	label:obsolete	Sensitive crime term
+overdose	sensitive	noun|verb	excessive|dose|drug|medicine|amount|too much	label:obsolete	Medical/sensitive term
+weed	sensitive	noun	plant|unwanted|wild|garden|cannabis|marijuana	label:obsolete	Botanical sense leads
+dope	sensitive	noun	drug|narcotic|cannabis|substance|stupid|information|varnish	label:obsolete	Polyseme with slang
+pot	sensitive	noun	container|vessel|cook|round|deep|ceramic|metal	label:slang|cannabis	Vessel sense leads before slang
+crack	sensitive	noun|verb	break|split|fissure|line|opening|sound|snap	cocaine|label:slang	Physical break leads before drug slang
+alien	sensitive	noun|adjective	foreign|unfamiliar|extraterrestrial|different|strange|country|outside|territory	label:slur|label:offensive	Standard sense
+savage	sensitive	adjective	fierce|violent|wild|ferocious|cruel|brutal|untamed	label:obsolete	Monitor dated/offensive senses
+heathen	sensitive	noun|adjective	religion|unbeliever|pagan|christian|god|uncivilized	label:obsolete	Religious/dated term
+# --- variant (UK/US, diacritics, hyphenation, capitalization, misspellings) ---
+colour	variant	@alias:color	color|colour|spelling|british|commonwealth		UK/Commonwealth redirect
+colours	variant	noun	gloss:plural of colour;preview:light		Plural before the nautical meaning
+color	variant	@own	spectral|light|visual|hue|red|appearance|property	alternative spelling of	US base spelling
+honour	variant	@alias:honor	honor|spelling|british|commonwealth		UK variant
+honor	variant	@own	respect|esteem|integrity|recognition|privilege	alternative spelling of	US base spelling
+favour	variant	@alias:favor	favor|spelling|british|commonwealth		UK variant
+labour	variant	noun|@alias:labor	effort|toil|work|labor|spelling|british|commonwealth		UK variant or own entry
+neighbour	variant	noun|@alias:neighbor	adjacent|nearby|neighbor|spelling|british|commonwealth		UK variant or own entry
+centre	variant	noun	gloss:spelling of center;preview:middle		Regional spelling with its own article
+theatre	variant	@alias:theater	theater|spelling|british|commonwealth		UK variant
+metre	variant	noun|@alias:meter	meter|spelling|british|commonwealth|unit|length		UK variant or own entry
+litre	variant	noun|@alias:liter	liter|spelling|british|commonwealth|metric|fluid|volume|unit		UK variant or own entry
+organise	variant	@alias:organize	organize|spelling|british|commonwealth		-ise/-ize variant
+realise	variant	@alias:realize	realize|spelling|british|commonwealth		-ise/-ize variant
+analyse	variant	@alias:analyze	analyze|spelling|british|commonwealth		-yse/-yze variant
+apologise	variant	@alias:apologize	apologize|spelling|british|commonwealth		-ise/-ize variant
+catalogue	variant		list|register|catalog|item|book|systematic		UK/US variant check
+dialogue	variant		conversation|talk|speech|exchange|two|character		UK/US variant check
+programme	variant		program|plan|schedule|broadcast|show|event		UK variant check
+grey	variant		color|colour|black|white|shade|gray		US/UK coexisting variant
+gray	variant		color|colour|black|white|shade|grey		US/UK coexisting variant
+cheque	variant		bank|order|pay|money|written|check		UK financial variant
+tyre	variant		tire|wheel|rubber|ring|british		UK variant
+aluminium	variant		aluminum|metal|element|chemical|atomic|al		UK/IUPAC spelling
+aeroplane	variant		airplane|aircraft|wing|powered|flight		UK spelling
+gaol	variant		jail|prison|british|spelling|archaic		UK archaic/legal variant
+plough	variant		plow|farm|soil|furrow|earth|tool|implement		UK spelling
+judgement	variant		judgment|decision|opinion|ability|judge|spelling		Variant spelling
+acknowledgement	variant		acknowledgment|recognition|accept|receipt|spelling		Variant spelling
+ageing	variant		aging|older|old|age|process|spelling		Variant spelling
+axe	variant		tool|chop|wood|blade|handle|ax		Variant spelling
+donut	variant		doughnut|fried|dough|cake|ring|pastry		Informal US variant
+cozy	variant		warm|comfortable|snug|pleasant|cosy		US variant
+cosy	variant		cozy|warm|comfortable|snug|teapot		UK variant
+sceptic	variant		skeptic|doubt|question|british|spelling		UK variant
+defence	variant		defense|protect|guard|british|spelling		UK variant
+licence	variant		license|permission|official|british|spelling		UK noun/verb split
+practise	variant		practice|perform|exercise|rehearse|repeat|skill|british|spelling		UK verb/noun split
+travelled	variant		travel|past|participle|british|spelling		UK doubled-l inflection
+cancelled	variant		cancel|past|participle|spelling		Doubled-l inflection
+jewellery	variant		jewelry|ornament|gem|gold|ring|british|spelling		UK variant
+pyjamas	variant		pajamas|sleep|clothes|garment|trousers|british		UK variant
+paediatric	variant		pediatric|child|medical|british|spelling		UK ae/e variant
+anaemia	variant		anemia|blood|red|hemoglobin|british|spelling		UK ae/e variant
+manoeuvre	variant		maneuver|move|skillful|skilful|movement|british		UK oe/e variant
+encyclopaedia	variant		encyclopedia|reference|work|knowledge|british		UK ae/e variant
+café	variant	noun	coffee|restaurant|shop|drink|light|meal	label:obsolete	Accented loanword
+cafe	variant		café|coffee|shop|restaurant|spelling		Unaccented variant
+naïve	variant		naive|innocent|experience|simple|lacking|unsophisticated		Diaeresis loanword
+naive	variant		experience|innocent|simple|unsophisticated|trusting|judgment	label:obsolete	Unaccented loanword
+résumé	variant		summary|employment|cv|education|career|resume		Accented homograph
+resume	variant	verb|noun	begin again|continue|start again|summary|after	label:obsolete	Unaccented verb/noun
+recieve	variant	@alias:receive	misspelling|receive		Classic misspelling redirect
+definately	variant	@alias:definitely	misspelling|definitely		Classic misspelling redirect
+accomodate	variant	@alias:accommodate	misspelling|accommodate		builder edit.rs test word
+seperate	variant	@alias:separate	misspelling|separate		Common misspelling
+occurence	variant	@alias:occurrence	misspelling|occurrence		Common misspelling
+calender	variant	@own	machine|press|cloth|paper|roller|finish	misspelling of calendar	builder edit.rs test word
+calendar	variant	noun	system|day|week|month|year|date|schedule	label:obsolete	Common target of calender
+matt	variant		mat|dull|matte|surface|finish		builder main.rs lowercase vs Matt test
+Matt	variant	proper noun	male|given name|Matthew		builder main.rs case leader test
+tv	variant		television|TV|abbreviation|alternative		builder main.rs case variant test
+TV	variant	noun	television|broadcast|device|screen|initialism		builder main.rs case leader test
+# --- everyday (vocabulary lookups: abstract, concrete, literary-everyday) ---
+ephemeral	everyday	adjective	short|brief|lasting|momentary|time|day	label:obsolete	SPEC/try.rs signature word
+serendipity	everyday	noun	chance|luck|fortunate|happy|discover|unexpected|accident	label:obsolete	try.rs signature word
+ubiquitous	everyday	adjective	everywhere|omnipresent|present|found|all places|seemingly	label:obsolete	Frequent lookup word
+pragmatic	everyday	adjective	practical|realistic|sensible|matter-of-fact|theory	label:obsolete	Frequent lookup word
+ambiguous	everyday	adjective	unclear|multiple|meaning|interpretation|open|vague|doubtful	label:obsolete	Frequent lookup word
+resilient	everyday	adjective	recover|bounce|quick|difficult|flexib|spring|elastic	label:obsolete	Everyday abstract adj
+eloquent	everyday	adjective	fluent|persuasive|expressive|speech|writing|clear	label:obsolete	Everyday abstract adj
+candid	everyday	adjective	honest|frank|open|truthful|direct|straightforward|unposed|impartial|prejudice	label:obsolete	Everyday abstract adj
+nuance	everyday	noun	subtle|difference|distinction|shade|meaning|expression	label:obsolete	Everyday abstract noun
+paradox	everyday	noun	contradict|statement|true|seeming|absurd|logical	label:obsolete	Everyday abstract noun
+irony	everyday	noun	opposite|meaning|expect|statement|contrary|humor|humour|sarcasm	label:obsolete	Everyday abstract noun
+empathy	everyday	noun	understand|feel|share|emotion|another|person|perspective	label:obsolete	Everyday abstract noun
+nostalgia	everyday	noun	past|longing|memory|sentimental|affection|home|wistful	label:obsolete	Everyday abstract noun
+melancholy	everyday	noun|adjective	sadness|sorrow|gloomy|dejection|depress|pensive	label:obsolete	Everyday literary word
+serene	everyday	adjective	calm|peaceful|tranquil|untroubled|quiet|clear	label:obsolete	SPEC performance test word
+lucid	everyday	adjective	clear|easy|understand|bright|rational|sane|intelligible	label:obsolete	Everyday abstract adj
+terse	everyday	adjective	brief|concise|short|abrupt|few|word	label:obsolete	Everyday abstract adj
+verbose	everyday	adjective	wordy|many|word|more|needed|long-winded	label:obsolete	Everyday abstract adj
+meticulous	everyday	adjective	careful|detail|precise|thorough|exact|scrupulous	label:obsolete	Everyday abstract adj
+tenacious	everyday	adjective	firm|hold|persistent|determined|clinging|refus	label:obsolete	Everyday abstract adj
+complacent	everyday	adjective	self-satisfied|smug|unaware|danger|uncritical|satisfied	label:obsolete	Everyday abstract adj
+cynical	everyday	adjective	distrust|selfish|motive|human|skeptical|sceptical|sincerity	label:obsolete	Everyday abstract adj
+altruistic	everyday	adjective	selfless|unselfish|welfare|others|concern|altruism	label:obsolete	Everyday abstract adj
+capricious	everyday	adjective	impulsive|unpredictable|whim|sudden|change|mood|behavior	label:obsolete	Everyday abstract adj
+arbitrary	everyday	adjective	random|whim|reason|system|choice|personal|discretion	label:obsolete	Everyday abstract adj
+plausible	everyday	adjective	believable|reasonable|probable|likely|credible|seeming	label:obsolete	Everyday abstract adj
+dubious	everyday	adjective	doubt|uncertain|suspicious|questionable|hesitating	label:obsolete	Everyday abstract adj
+inevitable	everyday	adjective	unavoidable|avoid|prevent|certain|happen|sure|bound|escape	label:obsolete	Everyday abstract adj
+redundant	everyday	adjective	unnecessary|superfluous|extra|exceed|duplicat|no longer needed	label:obsolete	Everyday abstract adj
+tangible	everyday	adjective	touch|physical|real|concrete|perceptible|material	label:obsolete	Everyday abstract adj
+implicit	everyday	adjective	implied|understood|unstated|direct|expressed|suggested	label:obsolete	Everyday abstract adj
+explicit	everyday	adjective	clear|direct|detail|stated|plain|unambiguous|leaving no	label:obsolete	Everyday abstract adj
+coherent	everyday	adjective	logical|consistent|clear|unified|stick|together|understand	label:obsolete	Everyday abstract adj
+tentative	everyday	adjective	uncertain|provisional|hesitant|not certain|experimental|fixed	label:obsolete	Everyday abstract adj
+intermittent	everyday	adjective	irregular|interval|stopping|starting|occasional|not continuous	label:obsolete	Everyday abstract adj
+eclectic	everyday	adjective	diverse|various|broad|source|style|range|selecting	label:obsolete	Everyday abstract adj
+esoteric	everyday	adjective	small|specialized|obscure|few|people|understood|knowledge	label:obsolete	Everyday abstract adj
+quixotic	everyday	adjective	idealistic|unrealistic|impractical|romantic|don quixote	label:obsolete	Everyday literary word
+magnanimous	everyday	adjective	generous|forgiving|noble|rival|spirit|kind	label:obsolete	Everyday abstract adj
+gregarious	everyday	adjective	sociable|company|social|flock|group|fond	label:obsolete	Everyday abstract adj
+accommodation	everyday	noun	lodging|stay|room|adapt|adjust|arrangement|compromise	label:obsolete	try.rs benchmark word
+coffee	everyday	noun	beverage|drink|bean|roast|caffeine|seed|hot	label:obsolete	Concrete everyday noun
+bread	everyday	noun	food|baked|flour|dough|water|yeast|loaf	label:obsolete	Concrete everyday noun
+apple	everyday	noun	fruit|round|tree|red|green|crisp|edible|pome	label:obsolete	Concrete everyday noun
+kitchen	everyday	noun	room|cook|food|prepare|meal|area	label:obsolete	Concrete everyday noun
+window	everyday	noun	opening|wall|glass|light|air|frame|building	label:obsolete	Concrete everyday noun
+umbrella	everyday	noun	rain|sun|canopy|cloth|frame|protect|handle|folding	label:obsolete	Concrete everyday noun
+bicycle	everyday	noun	vehicle|two|wheel|pedal|ride|frame	label:obsolete	Concrete everyday noun
+hospital	everyday	noun	medical|sick|injured|patient|treat|care|building|institution	label:obsolete	Concrete everyday noun
+library	everyday	noun	book|collection|building|room|read|borrow|reference	label:obsolete	Concrete everyday noun
+mountain	everyday	noun	elevation|earth|land|high|hill|peak|steep|surface	label:obsolete	Concrete everyday noun
+river	everyday	noun	stream|water|flow|channel|sea|lake|natural|large	label:obsolete	Concrete everyday noun
+thunder	everyday	noun	sound|lightning|storm|loud|cloud|air|boom	label:obsolete	Concrete everyday noun
+autumn	everyday	noun	season|summer|winter|fall|third|harvest|year	label:obsolete	Concrete everyday noun
+breakfast	everyday	noun	meal|morning|first|day|eat|fast	label:obsolete	Concrete everyday noun
+courage	everyday	noun	bravery|fear|afraid|confident|danger|strength|ability|pain|face	label:obsolete	Everyday value noun
+curiosity	everyday	noun	desire|know|learn|inquisitive|interest|strange|unusual	label:obsolete	Everyday abstract noun
+wisdom	everyday	noun	knowledge|experience|judgment|judgement|good|wise|understanding	label:obsolete	Everyday abstract noun
+privacy	everyday	noun	private|alone|unobserved|secluded|personal|secret|freedom|intrusion	label:obsolete	Everyday/SPEC noun
+mortgage	everyday	noun	loan|property|real estate|house|borrow|debt|security|lend	label:obsolete	Everyday finance noun
+commute	everyday	verb|noun	travel|work|regular|home|daily|exchange|reduce|sentence	label:obsolete	Everyday verb/noun
+# --- slang (colloquial, internet, youth, regional slang) ---
+vibe	slang	noun	atmosphere|feeling|mood|vibration|impression|aura	label:obsolete	Contemporary colloquial
+salty	slang	adjective	salt|taste|bitter|resentful|upset|annoyed	label:obsolete	Literal + slang
+shady	slang	adjective	shade|shadow|sun|dishonest|suspicious|dubious|questionable	label:obsolete	Literal + colloquial
+sus	slang	adjective	suspicious|suspect|shady|sketchy|dubious	label:obsolete	Youth/internet slang
+slay	slang	verb	kill|violent|impress|succeed|murder|destroy	label:obsolete	Traditional + slang
+stan	slang	noun|verb	fan|obsess|devoted|enthusiastic|admire|eminem	label:obsolete	Contemporary slang
+simp	slang	noun|verb	simpleton|fool|subservient|affection|attention|praise	label:obsolete	Contemporary slang
+cringe	slang	verb|adjective|noun	flinch|shrink|embarrass|awkward|fear|recoil|wince	label:obsolete	Traditional + internet slang
+based	slang	adjective	base|basis|founded|foundation|admirable|unapologetic|opinion|authentic	label:obsolete	Standard + internet slang
+woke	slang	adjective|verb	wake|past|aware|social|justice|prejudice|racism|alert	label:obsolete	Past of wake + contemporary adj
+bougie	slang	adjective|noun	bourgeois|luxurious|pretentious|upscale|candle|wax	label:obsolete	Contemporary slang + medical
+lowkey	slang	adverb|adjective|@alias:low-key	low-key|subtle|quiet|secret|somewhat|restrained|modest	label:obsolete	Contemporary slang or hyphenated alias
+catfish	slang	noun	fish|whisker|barbel|freshwater|ray-finned	label:obsolete	Fish leads; slang below
+FOMO	slang	noun	fear of missing out|anxious|missing|event|social	label:obsolete	Contemporary acronym
+yeet	slang	verb|interjection	throw|hurl|toss|force|discard|exclamation|excitement|approval	label:obsolete	Youth slang
+rizz	slang	noun	charisma|charm|attract|style|romantic	label:obsolete	Recent youth slang
+clout	slang	noun	influence|power|blow|strike|hit|pull|cloth	label:obsolete	Traditional + contemporary slang
+snitch	slang	noun|verb	inform|informer|tattle|betray|authority|police|steal	label:obsolete	Colloquial
+hype	slang	noun|verb	publicity|promotion|excitement|exaggerat|promote|extravagant	label:obsolete	Colloquial
+legit	slang	adjective	legitimate|genuine|real|authentic|valid|good	label:obsolete	Colloquial clipping
+chill	slang	noun|adjective|verb	cold|cool|shiver|relax|calm|unpleasant	label:obsolete	Literal + slang
+bummer	slang	noun	disappoint|unfortunate|unpleasant|annoying|experience|idler	label:obsolete	Colloquial
+dude	slang	noun	man|guy|fellow|person|fop|dandy	label:obsolete	Colloquial
+bloke	slang	noun	man|fellow|guy|male|person	label:obsolete	UK/AU colloquial
+cheesy	slang	adjective	cheese|cheap|tacky|corny|trite|inauthentic|sentimental	label:obsolete	Literal + colloquial
+sketchy	slang	adjective	incomplete|rough|outline|suspicious|dubious|unsafe|shady	label:obsolete	Standard + colloquial
+dodgy	slang	adjective	dishonest|unreliable|risky|suspicious|evasive|unsound	label:obsolete	UK colloquial
+janky	slang	adjective	inferior|unreliable|poor|quality|broken|rickety|awkward|unresponsive|sluggish	label:obsolete	US colloquial
+wonky	slang	adjective	crooked|unsteady|askew|wrong|faulty|off-center|off-centre|lopsided|misaligned|shaky	label:obsolete	Colloquial
+hangry	slang	adjective	hungry|angry|irritable|bad-tempered	label:obsolete	Contemporary blend
+knackered	slang	adjective	exhausted|tired|worn out|broken	label:obsolete	UK colloquial
+chuffed	slang	adjective	pleased|delighted|happy|proud	label:obsolete	UK colloquial
+gutted	slang	adjective	disappointed|upset|devastated|eviscerat|intestine|organ|remove|gut	label:obsolete	UK colloquial + literal
+gobsmacked	slang	adjective	astonished|amazed|astounded|speechless|shocked|flabbergasted	label:obsolete	UK colloquial
+bonkers	slang	adjective	mad|crazy|insane|nuts|wild	label:obsolete	Colloquial
+posh	slang	adjective	elegant|stylish|luxurious|upper-class|upper class|fashionable|wealthy	label:obsolete	UK colloquial
+booze	slang	noun	alcohol|drink|liquor|intoxicating	label:obsolete	Colloquial
+grub	slang	noun	larva|insect|beetle|food|dig	label:obsolete	Literal + colloquial
+bling	slang	noun	jewelry|jewellery|flashy|ostentatious|expensive|shiny	label:obsolete	Colloquial
+frenemy	slang	noun	friend|enemy|rival|pretend|hostile	label:obsolete	Contemporary blend
+mansplain	slang	verb	explain|man|condescend|patroniz|woman	label:obsolete	Contemporary blend
+humblebrag	slang	noun|verb	boast|brag|modest|self-deprecating|humble	label:obsolete	Contemporary blend
+photobomb	slang	verb|noun	photograph|photo|spoil|intrude|background|unexpected|frame	label:obsolete	Contemporary blend
+troll	slang	noun|verb	myth|folklore|giant|creature|provoke|internet|fish|sing	label:obsolete	Folklore + internet
+noob	slang	noun	newcomer|beginner|inexperienced|novice|newbie	label:obsolete	Internet slang
+nerd	slang	noun	intellectual|obsess|socially|awkward|enthusiast|technical|studious	label:obsolete	Colloquial
+geek	slang	noun	enthusiast|expert|obsess|interested|hobby|computer|socially|awkward|performer	label:obsolete	Colloquial
+klutz	slang	noun	clumsy|awkward|person|bungling	label:obsolete	Colloquial
+flaky	slang	adjective	flake|layer|unreliable|eccentric|crisp	label:obsolete	Literal + colloquial
+gnarly	slang	adjective	knotted|twisted|rough|gnarl|difficult|dangerous|cool|awesome	label:obsolete	Literal + slang
+# --- phrase (phrasal verbs, idioms, fixed multi-word expressions) ---
+take off	phrase	verb	remove|leave|ground|fly|flight|depart|imitate|deduct	alternative form of|label:obsolete	Core phrasal verb
+give up	phrase	verb	stop|abandon|surrender|quit|yield|cease|relinquish	alternative form of|label:obsolete	Core phrasal verb
+break down	phrase	verb	fail|stop working|stop functioning|function|collapse|analyze|analyse|divide|cry|separate	alternative form of|label:obsolete	Core phrasal verb
+look up	phrase	verb	search|information|consult|improve|better|visit|raise	alternative form of|label:obsolete	Core phrasal verb
+put off	phrase	verb	postpone|delay|defer|discourage|repel|distract	alternative form of|label:obsolete	Core phrasal verb
+run out	phrase	verb	exhaust|finish|deplete|none|left|expire|use up|leave	alternative form of runout|label:obsolete	Known issue in original.dictio (opens with alt form of runout)
+run into	phrase	verb	meet|encounter|collide|hit|enter|unexpected|run	alternative form of|label:obsolete	Core phrasal verb
+run in	phrase	verb|noun	arrest|engine|break in|visit|argument|dispute|quarrel	alternative form of run-in|label:obsolete	Known issue in original.dictio (opens with alt form of run-in)
+run down	phrase	verb	hit|vehicle|car|reduce|criticize|exhaust|find|lose power	alternative form of|label:obsolete	Core phrasal verb
+run over	phrase	verb	hit|vehicle|car|overflow|exceed|review|rehearse|time	alternative form of|label:obsolete	Core phrasal verb
+carry out	phrase	verb	execute|perform|accomplish|conduct|complete|fulfill|fulfil	alternative form of|label:obsolete	Core phrasal verb
+come across	phrase	verb	find|encounter|chance|discover|seem|appear|impression	alternative form of|label:obsolete	Core phrasal verb
+come up with	phrase	verb	invent|produce|think of|devise|propose|find|supply	alternative form of|label:obsolete	3-word phrasal verb
+figure out	phrase	verb	understand|solve|discover|work out|calculate|determine	alternative form of|label:obsolete	Core phrasal verb
+find out	phrase	verb	discover|learn|ascertain|detect|uncover	alternative form of|label:obsolete	Core phrasal verb
+get along	phrase	verb	friendly|harmonious|cope|manage|leave|proceed|well	alternative form of|label:obsolete	Core phrasal verb
+get over	phrase	verb	recover|overcome|surmount|cross|convey|communicate	alternative form of|label:obsolete	Core phrasal verb
+hang out	phrase	verb	spend time|relax|socialize|suspend|lean|dry	alternative form of|label:obsolete	Core phrasal verb
+hold on	phrase	verb	wait|grip|grasp|continue|keep|persist|cling	alternative form of|label:obsolete	Core phrasal verb
+keep up	phrase	verb	maintain|pace|same|continue|stay|informed|level	alternative form of|label:obsolete	Core phrasal verb
+let down	phrase	verb	disappoint|fail|lower|drop|deflate|lengthen	alternative form of|label:obsolete	Core phrasal verb
+make up	phrase	verb	invent|fabricate|constitute|form|reconcile|compensate|cosmetic	alternative form of|label:obsolete	Core phrasal verb
+pass away	phrase	verb	die|death|expire|cease|end|pass	alternative form of|label:obsolete	Core euphemistic phrasal verb
+pick up	phrase	verb	lift|collect|gather|learn|acquire|buy|improve|answer	alternative form of|label:obsolete	Core phrasal verb
+point out	phrase	verb	indicate|show|mention|draw attention|identify	alternative form of|label:obsolete	Core phrasal verb
+put up with	phrase	verb	tolerate|endure|bear|accept|stand	alternative form of|label:obsolete	3-word phrasal verb
+set up	phrase	verb	establish|arrange|organize|install|assemble|erect|ready|trick	alternative form of|label:obsolete	Core phrasal verb
+show up	phrase	verb	arrive|appear|attend|expose|outshine|visible	alternative form of|label:obsolete	Core phrasal verb
+shut down	phrase	verb	close|stop|cease|power off|turn off|terminate	alternative form of|label:obsolete	Core phrasal verb
+sort out	phrase	verb	resolve|organize|arrange|separate|fix|deal with|classify|clarify	alternative form of|label:obsolete	Core phrasal verb
+turn down	phrase	verb	reject|refuse|decline|lower|reduce|volume|fold	alternative form of|label:obsolete	Core phrasal verb
+turn out	phrase	verb	prove|result|happen|attend|produce|switch off|empty	alternative form of|label:obsolete	Core phrasal verb
+work out	phrase	verb	exercise|solve|calculate|succeed|develop|plan|turn out	alternative form of|label:obsolete	Core phrasal verb
+in spite of	phrase	preposition|prepositional phrase	despite|without being|regardless|notwithstanding	label:obsolete	Common multi-word prep
+by and large	phrase	adverb|prepositional phrase	general|mostly|whole|altogether|consider|broadly	label:obsolete	Common idiom
+out of the blue	phrase	prepositional phrase|adverb	unexpected|sudden|warning|surprise|nowhere	label:obsolete	Common idiom
+once in a blue moon	phrase	adverb|prepositional phrase	rarely|very seldom|infrequent|almost never	label:obsolete	Common idiom
+piece of cake	phrase	noun	easy|simple|effortless|task|slice	label:obsolete	Common idiom
+break a leg	phrase	verb|phrase|interjection	good luck|luck|perform|stage|theater|theatre	label:obsolete	Common idiom
+bite the bullet	phrase	verb	endure|face|difficult|unpleasant|inevitable|courage|accept	label:obsolete	Common idiom
+under the weather	phrase	prepositional phrase|adjective	ill|sick|unwell|indisposed|feeling	label:obsolete	Common idiom
+spill the beans	phrase	verb	reveal|secret|disclose|information|tell	label:obsolete	Common idiom
+elephant in the room	phrase	noun	obvious|problem|issue|ignore|avoid|discuss|uncomfortable	label:obsolete	Common idiom
+silver lining	phrase	noun	hopeful|bright|positive|favorable|favourable|consolation|bad|difficult|cloud	label:obsolete	Common idiom
+red herring	phrase	noun	distract|mislead|clue|irrelevant|divert|fish|herring|kipper	label:obsolete	Common idiom
+rule of thumb	phrase	noun	general|guideline|approximate|practical|principle|experience|method	label:obsolete	Common idiom
+status quo	phrase	noun	existing|current|state|condition|affairs|present	label:obsolete	Latin phrase in English
+vice versa	phrase	adverb	reverse|other way|order|conversely|opposite	label:obsolete	Latin phrase in English
+de facto	phrase	adjective|adverb	fact|practice|actual|reality|law|effect	label:obsolete	Latin phrase in English
+ad hoc	phrase	adjective|adverb	particular|specific|purpose|improvised|necessary|occasion	label:obsolete	Latin phrase in English
+per se	phrase	adverb	itself|intrinsically|themselves|alone|own|nature|extraneous	label:obsolete	Latin phrase in English
+bona fide	phrase	adjective|adverb	genuine|real|authentic|good faith|sincere|legitimate	label:obsolete	Latin phrase in English
+alma mater	phrase	noun	school|university|college|attended|graduated|former	label:obsolete	Latin phrase in English
+well-known	phrase	adjective	famous|familiar|widely|known|recognized	label:obsolete	Hyphenated compound (engine test)
+bank account	phrase	noun	fund|bank|money|deposit|financial|account|customer	label:obsolete	Common compound noun
+black hole	phrase	noun	gravity|light|escape|space|region|star|astronom|spacetime	label:obsolete	Science compound
+climate change	phrase	noun	climate|long-term|shift|weather|temperature|warming|earth|global	label:obsolete	Contemporary compound
+supply chain	phrase	noun	network|goods|production|distribution|supplier|product|system	label:obsolete	Business compound
+social media	phrase	noun	website|application|network|content|share|online|platform|user	label:obsolete	Contemporary compound
+artificial intelligence	phrase	noun	machine|computer|human|intelligence|task|system|learn|simulat	label:obsolete	Contemporary compound
+machine learning	phrase	noun	algorithm|data|computer|learn|model|improve|experience|pattern	label:obsolete	Contemporary compound
+ice cream	phrase	noun	frozen|dessert|milk|cream|sweet|sugar|food	label:obsolete	Everyday compound
+common sense	phrase	noun	practical|sound|judgment|judgement|ordinary|reasonable|sense	label:obsolete	Everyday compound
+first aid	phrase	noun	emergency|medical|help|treatment|immediate|injury|illness|care	label:obsolete	Everyday compound
+dog's dinner	phrase	noun	mess|muddle|untidy|shambles|botched|chaotic	label:obsolete	engine.rs test phrase
+# --- inflection (regular/irregular inflections, forms, ambiguous forms) ---
+went	inflection	@alias:go	past|go		Canonical irregular past redirect
+gone	inflection		past participle|go|departed|absent|dead|no longer		Past participle + own adjective senses
+going	inflection		present participle|go|moving|leaving|process|condition		Participle + own noun/adj senses
+goes	inflection		third-person|go|plural		3sg of go
+was	inflection		past|be|singular		Past of be
+were	inflection		past|be|plural|subjunctive		Past of be
+been	inflection		past participle|be		Past participle of be
+being	inflection		living|creature|existence|state|present participle|be		Own noun + participle
+had	inflection		past|have		Past of have
+has	inflection		third-person|have		3sg of have
+did	inflection		past|do		Past of do
+done	inflection		past participle|do|finished|complete|cooked		Participle + adjective
+ran	inflection	verb	gloss:past of run;preview:move quickly		Keep the independent entry and show the usual past tense first
+running	inflection		run|present participle|gerund|move|operat|continuous		Common participle with own senses
+runs	inflection		plural|third-person|run		Common plural/3sg
+took	inflection	@alias:take	past|take		Irregular past of take
+taken	inflection		past participle|take|occupied|captivated		Participle + adjective
+seen	inflection		past participle|see		Participle of see
+gave	inflection	@alias:give	past|give		Irregular past of give
+given	inflection		past participle|give|specified|particular|fact|granted		Participle + adj/prep
+came	inflection		past|come		Irregular past of come (watch lead-bar homograph)
+made	inflection		past|make|produced|built|created		Past of make + adjective
+said	inflection		past|say|aforementioned|named		Past of say + adjective
+told	inflection	@alias:tell	past|tell		Irregular past of tell
+thought	inflection	noun|verb	idea|mind|think|process|opinion|past	label:obsolete	Own noun + past of think
+bought	inflection		past|buy		Irregular past of buy
+brought	inflection	@alias:bring	past|bring		Irregular past of bring
+caught	inflection	verb	gloss:past participle of catch;preview:capture		Past and participle before the adjective
+taught	inflection		past|teach		Irregular past of teach
+fought	inflection	@alias:fight	past|fight		Irregular past of fight
+sought	inflection	@alias:seek	past|seek		Irregular past of seek
+wrote	inflection	@alias:write	past|write		Irregular past of write
+written	inflection		past participle|write|writing|text|letter|recorded		Participle + adjective
+spoke	inflection		wheel|hub|rim|bar|past|speak		Own noun + past of speak
+spoken	inflection		past participle|speak|speech|oral|voice|said		Participle + adjective
+broke	inflection		past|break|money|penniless|bankrupt		Past of break + adj
+broken	inflection		past participle|break|damaged|fragment|not working|fractured		Participle + adjective
+chose	inflection		past|choose		Irregular past of choose
+chosen	inflection		past participle|choose|selected|preferred		Participle + adjective
+drove	inflection		past|drive|herd|flock|crowd		Own noun + past of drive
+driven	inflection		past participle|drive|motivated|determined		Participle + adjective
+ate	inflection	@alias:eat	past|eat		Irregular past of eat
+eaten	inflection	verb	gloss:past participle of eat;preview:food		Participle before the adjective
+fell	inflection		past|fall|cut|tree|hill|moor|fierce		Multi-sense + past of fall
+fallen	inflection		past participle|fall|dropped|killed|disgraced		Participle + adjective
+flew	inflection	verb	gloss:past of fly;preview:through the air		Past of fly before other senses
+flown	inflection	verb	gloss:past participle of fly;preview:through the air		Participle of fly before flow
+forgot	inflection	@alias:forget	past|forget		Irregular past of forget
+forgotten	inflection		past participle|forget|remember|unremembered|neglected		Participle + adjective
+froze	inflection	@alias:freeze	past|freeze		Irregular past of freeze
+frozen	inflection		past participle|freeze|ice|cold|solid|immobile		Participle + adjective
+grew	inflection	@alias:grow	past|grow		Irregular past of grow
+grown	inflection		past participle|grow|adult|mature		Participle + adjective
+knew	inflection	@alias:know	past|know		Irregular past of know
+known	inflection		past participle|know|familiar|recognized|famous		Participle + adjective
+rode	inflection		past|ride		Irregular past of ride
+shook	inflection		past|shake|shocked		Irregular past of shake
+stole	inflection		garment|scarf|strip|cloth|past|steal		Own noun + past of steal
+swam	inflection	@alias:swim	past|swim		Irregular past of swim
+threw	inflection	@alias:throw	past|throw		Irregular past of throw
+wore	inflection	@alias:wear	past|wear		Irregular past of wear
+felt	inflection	verb|noun	past|feel|cloth|fabric|wool|textile	label:obsolete	first.txt anchor: past of feel + fabric
+trying	inflection	verb|adjective	try|difficult|annoying|testing|present participle	label:obsolete	first.txt anchor
+leaves	inflection	@alias:leaf	plural|leaf|leave		builder edit.rs test word
+mice	inflection	@alias:mouse	plural|mouse		builder edit.rs test word
+geese	inflection	@alias:goose	plural|goose		Irregular plural
+teeth	inflection		plural|tooth		Irregular plural
+feet	inflection		plural|foot		Irregular plural
+children	inflection	@alias:child	plural|child		Irregular plural
+women	inflection	@alias:woman	plural|woman		Irregular plural
+men	inflection		plural|man		Irregular plural
+knives	inflection	@alias:knife	plural|knife		f->ves plural
+wolves	inflection		plural|wolf		f->ves plural
+lives	inflection		plural|life|live		Ambiguous plural/3sg
+cacti	inflection	@alias:cactus	plural|cactus		Latin irregular plural
+fungi	inflection	noun	gloss:plural of fungus;preview:mushroom		Irregular plural before other senses
+alumni	inflection		plural|alumnus		Latin irregular plural
+criteria	inflection		plural|criterion|standard|principle		Greek plural (also singular usage)
+phenomena	inflection		plural|phenomenon		Greek plural
+analyses	inflection	@alias:analysis	plural|analysis		Greek plural
+crises	inflection	@alias:crisis	plural|crisis		Greek plural
+better	inflection	adjective|adverb	good|superior|higher|quality|improve|more	label:obsolete	Irregular comparative
+best	inflection	adjective|adverb	good|highest|quality|most|excellent|superior	label:obsolete	Irregular superlative
+worse	inflection	adjective|adverb	bad|poorer|inferior|severe|more|unpleasant	label:obsolete	Irregular comparative
+worst	inflection	adjective|adverb	bad|poorest|lowest|most|severe|unpleasant	label:obsolete	Irregular superlative
+happier	inflection	@alias:happy	comparative|happy		Regular -ier comparative
+happiest	inflection	@alias:happy	superlative|happy		Regular -iest superlative
+bigger	inflection	@alias:big	comparative|big		Regular doubled comparative
+biggest	inflection	adjective	gloss:superlative form of big;preview:largest		Superlative before the separate noun
+cats	inflection		plural|cat		Regular plural (engine test)
+dogs	inflection		plural|dog		Regular plural
+books	inflection		plural|book		Regular plural
+cities	inflection	@alias:city	plural|city		-ies plural
+babies	inflection		plural|baby		-ies plural
+took off	inflection	@alias:take off	past|take off		builder main.rs synthesized multi-word inflection
+gave up	inflection	@alias:give up	past|give up		Multi-word inflection
+broke down	inflection	@alias:break down	past|break down		Multi-word inflection
+imagines	inflection	@alias:imagine	imagine|third-person	imago	builder edit.rs test word: imagine before imago
+found	inflection		past|find|establish|create|start|melt		Own verb + past of find
+left	inflection		side|west|direction|remaining|past|leave	label:obsolete	Direction + past of leave
+would	inflection	verb	past|will|conditional|hypothetical|polite|habitual	label:obsolete	Modal auxiliary
+could	inflection	verb	past|can|able|possible|conditional|polite	label:obsolete	Modal auxiliary
+should	inflection	verb	ought|obligation|duty|advice|probable|shall	label:obsolete	Modal auxiliary

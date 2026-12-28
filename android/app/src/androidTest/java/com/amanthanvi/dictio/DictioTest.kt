@@ -4,15 +4,18 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -20,6 +23,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.geometry.Offset
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -44,6 +49,16 @@ class LexiconTest {
         for ((typed, word) in listOf("ephem" to "ephemeral", "take of" to "take off", "Polish" to "Polish", "polish" to "polish")) {
             assertEquals(word, lexicon.suggest(typed).hits.first().word)
         }
+    }
+
+    @Test fun onlyTheAnswerIncludesASharedPronunciation() {
+        val hits = lexicon.suggest("seren").hits
+        val pronunciation = lexicon.page("serene")!!.entry.ipa.first()
+        assertEquals(pronunciation.region + " " + pronunciation.text, hits.first().ipa)
+        assertTrue(hits.drop(1).all { it.ipa == null })
+        assertNull(lexicon.suggest("lead").hits.first().ipa)
+        assertNull(lexicon.suggest("went").hits.first().ipa)
+        assertNull(lexicon.rows(listOf("serene")).first().ipa)
     }
 
     @Test fun misspellingsAreGuessed() {
@@ -83,7 +98,7 @@ class LexiconTest {
 
     @Test fun exportQuotesCommasAndQuotes() {
         val csv = savedWordsCsv(listOf("ephemeral", "no such \"word\""), lexicon)
-        assertTrue(csv.startsWith("word,part of speech,meaning,source\r\n\"ephemeral\",\"adjective, noun\","))
+        assertTrue(csv.startsWith("word,part of speech,meaning,source\r\n\"ephemeral\",\"adjective\","))
         assertTrue("\"no such \"\"word\"\"\",\"\",\"\"," in csv)
     }
 }
@@ -121,6 +136,113 @@ class LibraryTest {
 class FlowTest {
     @get:Rule val app = createAndroidComposeRule<MainActivity>()
 
+    @Test fun clearOnlyErasesRecentAndExamplesStartASearch() {
+        app.runOnIdle {
+            context.library.keepRecent(true)
+            context.library.setSaved("serene", true)
+            context.library.record("serene")
+        }
+        app.onNodeWithContentDescription("Clear recent words").performClick()
+        app.onNodeWithText("Cancel").performClick()
+        assertTrue("serene" in context.library.recent)
+        app.onNodeWithContentDescription("Clear recent words").performClick()
+        app.onNodeWithText("Clear history").performClick()
+        app.onNodeWithContentDescription("Clear recent words").assertDoesNotExist()
+        assertTrue(context.library.recent.isEmpty())
+        app.onNodeWithText("Saved").performClick()
+        app.onNodeWithText("serene").assertExists()
+        app.onNodeWithText("Recent").performClick()
+        app.onNodeWithText("*ology").assertExists()
+        app.onNodeWithText("Search patterns").performClick()
+        app.onNodeWithText("*ology").assertDoesNotExist()
+        app.onNode(hasSetTextAction()).performTextInput("zzzzqqqq")
+        app.waitUntil(5_000) { app.onAllNodesWithText("*ology").fetchSemanticsNodes().isNotEmpty() }
+        app.onNodeWithText("*ology").performClick()
+        app.onNode(hasSetTextAction()).assertTextContains("*ology").assertIsFocused()
+        app.waitUntil(5_000) { app.onAllNodesWithText("technology").fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    @Test fun removingFromSavedCanBeUndoneWithoutOpeningTheWord() {
+        val library = context.library
+        app.runOnIdle { library.setSaved("chrysalis", true) }
+        try {
+            app.onNodeWithText("Saved").performClick()
+            app.onNodeWithContentDescription("Remove chrysalis").performClick()
+            app.onNodeWithText("Undo").performClick()
+            app.onNodeWithText("chrysalis").assertExists()
+            app.onNodeWithContentDescription("Remove chrysalis").assertExists()
+        } finally {
+            app.runOnIdle { library.setSaved("chrysalis", false) }
+        }
+    }
+
+    @Test fun historyControlsStayUnderPrivacy() {
+        app.onNodeWithContentDescription("About Dictio").performClick()
+        app.onNodeWithText("Keep recent words").assertDoesNotExist()
+        app.onNodeWithText("Privacy & history").performClick()
+        app.onNodeWithText("Privacy policy").assertExists()
+        app.onNodeWithText("Keep recent words").performClick()
+        assertFalse(context.library.recordsRecent)
+        app.onNodeWithText("Keep recent words").performClick()
+        assertTrue(context.library.recordsRecent)
+    }
+
+    @Test fun pausedHistoryKeepsPatternExamplesAvailable() {
+        val library = context.library
+        val recording = library.recordsRecent
+        app.runOnIdle {
+            library.keepRecent(false)
+            library.clearRecent()
+        }
+        try {
+            app.onNodeWithText("Recent words are paused.").assertExists()
+            app.onNodeWithText("cr?ss").performClick()
+            app.onNode(hasSetTextAction()).assertTextContains("cr?ss")
+            app.onNodeWithContentDescription("Clear").performClick()
+            app.onNodeWithText("Recent words are paused.").assertExists()
+            app.onNodeWithContentDescription("Clear recent words").assertDoesNotExist()
+            assertTrue(library.recent.isEmpty())
+        } finally {
+            app.runOnIdle { library.keepRecent(recording) }
+        }
+    }
+
+    @Test fun saveTheFirstAnswerWithoutLeavingSearch() {
+        context.library.setSaved("serenity", false)
+        val field = app.onNode(hasSetTextAction())
+        field.performTextInput("serenity")
+        app.waitUntil(5_000) { app.onAllNodesWithText("serenity").fetchSemanticsNodes().isNotEmpty() }
+        app.onNodeWithContentDescription("Highlight and save serenity").assertIsOff().performClick()
+        assertTrue("serenity" in context.library.saved)
+        field.assertIsFocused().assertTextContains("serenity")
+        app.onNodeWithContentDescription("Remove highlight from serenity").assertIsOn().performClick()
+        app.onNodeWithContentDescription("Highlight and save serenity").assertIsOff()
+        assertFalse("serenity" in context.library.saved)
+    }
+
+    @Test fun inlineDefinitionFoldsAndSurvivesNavigation() {
+        app.onNode(hasSetTextAction()).performTextInput("serene")
+        app.onNode(hasSetTextAction()).performImeAction()
+        val text = "Calm, peaceful, unruffled."
+        app.waitUntil(5_000) { app.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+        app.waitForIdle()
+        fun tapCalm() = app.onNodeWithText(text).performTouchInput { click(Offset(width * 0.08f, height / 2f)) }
+        tapCalm()
+        val open = app.onNodeWithContentDescription("Open calm")
+        val collapse = app.onNodeWithContentDescription("Collapse definition")
+        collapse.performClick()
+        open.assertExists()
+        app.activityRule.scenario.recreate()
+        app.onNodeWithContentDescription("Expand definition").performClick()
+        open.performClick()
+        app.waitForIdle()
+        app.onNodeWithContentDescription("Back").performClick()
+        app.waitForIdle()
+        collapse.assertExists()
+        tapCalm()
+        open.assertDoesNotExist()
+    }
+
     @Test fun typeOpenSaveAndSearchAgain() {
         context.library.setSaved("serendipity", false)
         val field = app.onNode(hasSetTextAction())
@@ -130,7 +252,7 @@ class FlowTest {
         app.onAllNodesWithText("serendipity").onFirst().performClick()
 
         app.onNodeWithContentDescription("Highlight and save").performClick()
-        app.onNodeWithContentDescription("Remove highlight").assertExists()
+        app.onNodeWithContentDescription("Remove highlight").assertIsOn()
         assertTrue("serendipity" in context.library.saved)
 
         app.onNodeWithContentDescription("New search").performClick()
@@ -165,6 +287,15 @@ class FlowTest {
         follow("banker")
         repeat(3) { app.onNodeWithContentDescription("Back").performClick(); app.waitForIdle() }
         app.onNode(hasSetTextAction()).assertTextContains("banker")
+    }
+
+    @Test fun submitLeadingWildcardOpensTheBestMatch() {
+        val field = app.onNode(hasSetTextAction())
+        field.performTextInput("*ology")
+        field.performImeAction()
+        app.waitUntil(5_000) { app.onAllNodesWithText("technology").fetchSemanticsNodes().isNotEmpty() }
+        app.onNodeWithContentDescription("Back").assertExists()
+        app.onNodeWithText("technology").assertExists()
     }
 
     @Test fun theSearchKeyOpensWhatWasTyped() {

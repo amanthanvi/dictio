@@ -87,7 +87,8 @@ impl Raw {
     /// Drops what the editor would ignore: quotations and sounds without IPA.
     pub fn distill(mut self) -> Raw {
         for s in &mut self.senses {
-            s.examples.retain(|e| e.kind == "example" && e.source.is_empty());
+            s.examples
+                .retain(|e| e.kind == "example" && e.source.is_empty());
             if s.raw_glosses == s.glosses {
                 s.raw_glosses.clear();
             }

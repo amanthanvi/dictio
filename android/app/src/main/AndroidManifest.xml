@@ -14,6 +14,8 @@
         </intent>
     </queries>
 
+    <!-- Opt in to predictive Back on Android 13 and later. Older versions
+         ignore the flag and AndroidX dispatches Back to the same handlers. -->
     <application
         android:name=".DictioApp"
         android:allowBackup="true"
@@ -23,7 +25,8 @@
         android:icon="@mipmap/icon"
         android:label="Dictio"
         android:supportsRtl="true"
-        android:theme="@style/Theme.Dictio">
+        android:theme="@style/Theme.Dictio"
+        tools:targetApi="33">
 
         <activity
             android:name=".MainActivity"
@@ -41,7 +44,6 @@
             android:name=".LookupActivity"
             android:excludeFromRecents="true"
             android:exported="true"
-            android:label="Dictio"
             android:taskAffinity=""
             android:theme="@style/Theme.Dictio.Sheet">
             <intent-filter>

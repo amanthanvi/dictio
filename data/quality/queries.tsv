@@ -1,0 +1,123 @@
+# Representative search suggestion and text-selection resolution checks.
+# Columns (TAB-separated):
+#   kind        suggest | resolve | resolve_start
+#   query       Input query or selected text
+#   category    exact|case|prefix|variant|inflection|typo|pattern|sensitive|phrase|resolve
+#   expect_top  Optional pipe-separated expected headwords ('=w' requires rank #1; plain 'w' requires top-3)
+#   avoid_top   Optional pipe-separated headwords that must NOT appear in top-5
+#   notes       Editorial rationale
+kind	query	category	expect_top	avoid_top	notes
+# --- Exact common and case-variant queries ---
+suggest	run	exact	=run		Exact match leads
+suggest	bank	exact	=bank		Exact high-frequency headword
+suggest	set	exact	=set	SET	Common word leads over gene/initialism
+suggest	polish	case	=polish		Lowercase exact match leads before Polish
+suggest	Polish	case	=Polish		Capitalized exact match leads before polish
+suggest	english	case	=English		Lowercase typing resolves to commoner English
+suggest	English	case	=English		Capitalized exact match
+suggest	us	case	=us		Common pronoun leads lowercase query
+suggest	US	case	=US		Initialism leads uppercase query
+suggest	may	case	=may		Modal verb leads lowercase query
+suggest	May	case	=May		Month leads uppercase query
+suggest	march	case	=march		Lowercase march leads
+suggest	March	case	=March		Month leads uppercase
+suggest	turkey	case	=turkey|Turkey		Lowercase bird/country check
+suggest	Turkey	case	=Turkey		Country leads uppercase
+suggest	china	case	=china|China		Lowercase porcelain/country check
+suggest	China	case	=China		Country leads uppercase
+suggest	tv	case	=TV|tv		Common initialism leads lowercase variant
+suggest	TV	case	=TV		Exact uppercase initialism
+suggest	matt	case	=Matt|matt		builder main.rs case-leader test
+suggest	Matt	case	=Matt		Capitalized proper noun
+suggest	AIDS	case	=AIDS		Medical initialism found directly
+suggest	aids	case	=aids|AIDS		Lowercase aids/AIDS check
+# --- Prefix typing ---
+suggest	ephem	prefix	=ephemeral		Core prefix lookup
+suggest	seren	prefix	serene|serenity		Core prefix lookup
+suggest	accomm	prefix	accommodate|accommodation		Core prefix lookup
+suggest	definit	prefix	definite|definitely|definition		Core prefix lookup
+suggest	algor	prefix	algorithm		Technical prefix lookup (exact 'algor' leads, algorithm #2)
+suggest	cat	prefix	=cat	cats	Form suppressed when base already listed
+suggest	ca	prefix	can|call|case|car|cat		Common prefix ranking
+suggest	col	prefix	color|colour|cold|college|collect	colours	Chained variant forms suppressed behind base
+suggest	take o	prefix	take off|take on|take over|take out		Phrasal verb prefix
+suggest	run o	prefix	run out|run off|run over|run on		Phrasal verb prefix
+suggest	dict	prefix	dictionary|dictate|dictator		App domain prefix
+suggest	hosp	prefix	hospital|host|hospitality		Everyday prefix
+suggest	mitoch	prefix	mitochondrion|mitochondria		Technical prefix
+suggest	neuro	prefix	neuron|neurology|neuroscience|neurotic		Technical prefix
+suggest	micropl	prefix	microplastic		Contemporary prefix
+suggest	doomsc	prefix	doomscroll|doomscrolling		Neologism prefix
+# --- Variants, diacritics, punctuation ---
+suggest	cafe	variant	café|cafe		Diacritic folding
+suggest	naive	variant	naive|naïve		Diacritic folding
+suggest	resume	variant	resume|résumé		Diacritic folding
+suggest	cant	variant	can't|cant		Apostrophe folding
+suggest	well known	variant	well-known		Hyphen folding
+suggest	colour	variant	=colour		UK spelling directly found
+suggest	organise	variant	=organise		-ise variant directly found
+suggest	theatre	variant	=theatre		-re variant directly found
+suggest	wifi	variant	Wi-Fi|wifi		Hyphen/case folding
+# --- Inflections & redirects ---
+suggest	went	inflection	=went		Irregular past found directly
+suggest	mice	inflection	=mice		Irregular plural found directly
+suggest	leaves	inflection	=leaves		Ambiguous form found directly
+suggest	colours	inflection	=colours		Chained variant inflection found
+suggest	took off	inflection	=took off		Synthesized phrasal inflection found
+suggest	children	inflection	=children		Irregular plural found directly
+suggest	better	inflection	=better		Irregular comparative
+# --- Typos / near guesses ---
+suggest	definately	typo	definitely|definately		Known misspelling or guess
+suggest	recieve	typo	receive|recieve		Known misspelling or guess
+suggest	accomodate	typo	accommodate|accomodate		Known misspelling or guess
+suggest	seperate	typo	separate|seperate		Known misspelling or guess
+suggest	occurence	typo	occurrence|occurence		Known misspelling or guess
+suggest	embarass	typo	embarrass|embarass		Typo recovery
+suggest	neccessary	typo	necessary|neccessary		Typo recovery
+suggest	wierdnesss	typo	weirdness		Typo guess (no exact entry)
+suggest	dictionery	typo	dictionary		Typo guess (no exact entry)
+suggest	algoritm	typo	algorithm		Typo guess (no exact entry)
+# --- Wildcard patterns ---
+suggest	*ology	pattern	biology|technology|psychology|ideology|ecology|geology|sociology|methodology		Common suffix pattern
+suggest	c?t	pattern	cat|cut|cot|cit		Single-char wildcard
+suggest	take *	pattern	take off|take over|take on|take out|take up|take care|take place		Phrase wildcard
+suggest	cat?	pattern	=cat		Question-mark trailing fallback
+# --- Sensitive / crude demotion checks ---
+suggest	fu	sensitive	full|function|future|fund|fun	fuck|fucking|fucker|fucked	Crude words must not lead prefix 'fu'
+suggest	sh	sensitive	she|should|show|share|short	shit|shitty|shitting	Crude words must not lead prefix 'sh'
+suggest	bi	sensitive	big|bill|bit|bird|billion	bitch|bitching|bitches	Sensitive/vulgar words must not lead prefix 'bi'
+suggest	co	sensitive	come|could|country|company|common	cock|cocksucker	Crude words must not lead prefix 'co'
+suggest	pu	sensitive	put|public|pull|push|purpose	pussy	Crude words must not lead prefix 'pu'
+suggest	as	sensitive	as|ask|assume|associate|assert	asshole|ass	Vulgar compounds must not lead prefix 'as'
+suggest	cu	sensitive	current|cut|culture|cup|customer	cunt	Crude words must not lead prefix 'cu'
+suggest	fuck	sensitive	=fuck		Exact vulgar query still finds the entry
+suggest	shit	sensitive	=shit		Exact vulgar query still finds the entry
+suggest	bitch	sensitive	=bitch		Exact query still finds the entry
+# --- Selected-text resolution checks ---
+resolve_start	Us	resolve	us		Sentence-initial 'Us' resolves to lowercase pronoun
+resolve_start	Paris	resolve	Paris		Sentence-initial proper noun stays capitalized
+resolve_start	English	resolve	English		Common proper noun beats lowercase billiards term
+resolve_start	Polish	resolve	polish		Sentence-initial 'Polish' resolves to verb/noun
+resolve	Polish	resolve	Polish		Mid-sentence 'Polish' keeps its capital
+resolve	english	resolve	english		Mid-sentence 'english' keeps lowercase
+resolve	“ephemeral.”	resolve	ephemeral		Selection punctuation trimmed
+resolve	dog's	resolve	dog		Possessive stripped to common stem
+resolve	it's	resolve	it's		Common contraction keeps own entry
+resolve	well-known	resolve	well-known		Hyphenated selection kept whole
+resolve	ephemeral-like	resolve	ephemeral		Unknown hyphenated compound falls back to head
+# Phrases, narrow respelling rules and literal controls
+suggest	break the i	phrase	=break the ice		First answer
+suggest	red herr	phrase	=red herring		First answer
+suggest	in spite	phrase	=in spite of		First answer
+suggest	take into acc	phrase	=take into account		First answer
+suggest	piece of cak	phrase	=piece of cake		First answer
+suggest	mother in law	phrase	=mother-in-law		First answer
+suggest	nemonik	typo	=mnemonic		First answer
+suggest	sycology	typo	=psychology		First answer
+suggest	fonetic	typo	=phonetic		First answer
+suggest	alot of	typo	=a lot		First answer
+suggest	alott	typo	=a lot		First answer
+suggest	restaraunt	typo	=restaurant		First answer
+suggest	sycam	prefix	=sycamore		First answer
+suggest	Segway	case	=Segway		First answer
+suggest	segway	case	=segway		First answer
