@@ -1,10 +1,13 @@
 package com.amanthanvi.dictio
 
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.io.IOException
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -23,6 +26,174 @@ class LibraryStorageTests {
 
     private fun tempFolder(prefix: String = "lib-storage"): File =
         File(context.cacheDir, "$prefix-${UUID.randomUUID()}").apply { mkdirs() }
+
+    @Test
+    fun backgroundReadOrdersEarlyEditsAfterTheActualPrivacyPreference() {
+        val folder = tempFolder()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val disk = FileLibraryStore(folder)
+        try {
+            disk.writeSaved(listOf("kept", "drop"))
+            disk.writeRecent(RecentSnapshot(listOf("prior"), paused = true))
+            val store = object : LibraryStore by disk {
+                override fun loadSaved(): StoreLoadResult<List<String>> {
+                    entered.countDown()
+                    check(release.await(10, TimeUnit.SECONDS))
+                    return disk.loadSaved()
+                }
+            }
+            val library = Library(store, loadInBackground = true)
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            assertFalse(library.ready)
+            assertFalse(library.recordsRecent)
+            library.record("private")
+            library.setSaved("drop", false)
+            library.setSaved("new", true)
+            library.keepRecent(true)
+            library.record("visible")
+            library.keepRecent(false)
+            library.record("private-later")
+            assertTrue(library.recent.isEmpty())
+            release.countDown()
+            library.finishChanges()
+            assertTrue(library.ready)
+            assertEquals(listOf("new", "kept"), library.saved)
+            assertTrue(library.isSaved("new"))
+            assertFalse(library.isSaved("drop"))
+            assertEquals(listOf("visible", "prior"), library.recent)
+            assertFalse(library.recordsRecent)
+            val reopened = Library(folder)
+            assertEquals(library.saved, reopened.saved)
+            assertEquals(library.recent, reopened.recent)
+            assertFalse(reopened.recordsRecent)
+        } finally {
+            release.countDown()
+            Library.flushPendingWrites()
+            folder.deleteRecursively()
+        }
+    }
+
+    @Test fun clearAndPauseAreAppliedBeforePublishingReady() {
+        val disk = FileLibraryStore(tempFolder())
+        disk.writeRecent(RecentSnapshot(listOf("private")))
+        val gate = CountDownLatch(1)
+        val library = Library(object : LibraryStore by disk {
+            override fun loadRecent(): StoreLoadResult<RecentSnapshot> {
+                check(gate.await(5, TimeUnit.SECONDS))
+                return disk.loadRecent()
+            }
+        }, loadInBackground = true)
+        val flashed = AtomicBoolean(false)
+        val observer = Snapshot.registerApplyObserver { _, _ ->
+            if (library.ready && (library.recordsRecent || library.recent.isNotEmpty())) flashed.set(true)
+        }
+        try {
+            library.clearRecent()
+            library.keepRecent(false)
+            library.record("ignored")
+            gate.countDown()
+            library.finishChanges()
+            assertTrue(library.ready)
+            assertFalse(flashed.get())
+            val reopened = Library(disk)
+            assertTrue(reopened.recent.isEmpty())
+            assertFalse(reopened.recordsRecent)
+        } finally {
+            gate.countDown()
+            observer.dispose()
+        }
+    }
+
+    @Test fun unreadablePrimaryNeverRevealsStaleHistoryOrAllowsOverwritingDamagedSaved() {
+        val folder = tempFolder()
+        val disk = FileLibraryStore(folder)
+        disk.writeRecent(RecentSnapshot(listOf("private")))
+        disk.writeSaved(listOf("still visible"))
+        val history = File(folder, "recent.json")
+        check(history.delete() && history.mkdir())
+        val primary = File(folder, "saved.json")
+        primary.writeText("preserve me")
+        check(File(folder, "saved.json.corrupt").mkdir())
+        val library = Library(folder)
+        library.record("ignored")
+        library.keepRecent(true)
+        library.setSaved("still visible", false)
+        library.finishChanges()
+        assertFalse(library.recordsRecent)
+        assertTrue(library.recent.isEmpty())
+        assertEquals(listOf("still visible"), library.saved)
+        assertEquals("preserve me", primary.readText())
+        assertTrue(history.isDirectory)
+    }
+
+    @Test fun duplicateImportWaitsForDurabilityAndRetriesOnlyThePendingSnapshot() {
+        for (permanent in listOf(true, false)) {
+            val disk = FileLibraryStore(tempFolder())
+            val first = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val library = Library(object : LibraryStore by disk {
+                override fun writeSaved(words: List<String>) {
+                    if (first.count != 0L) {
+                        first.countDown()
+                        check(release.await(5, TimeUnit.SECONDS))
+                        throw IOException("transient")
+                    }
+                    if (permanent) throw IOException("full")
+                    disk.writeSaved(words)
+                }
+            })
+            library.setSaved("alpha", true)
+            assertTrue(first.await(5, TimeUnit.SECONDS))
+            val read = CountDownLatch(1)
+            val words = object : AbstractList<String>() {
+                override val size = 1
+                override fun get(index: Int): String = "alpha".also { read.countDown() }
+            }
+            val result = CompletableFuture.supplyAsync { library.importSavedDurable(words) }
+            try {
+                assertTrue(read.await(5, TimeUnit.SECONDS))
+            } finally {
+                release.countDown()
+            }
+            assertEquals(!permanent, result.get(5, TimeUnit.SECONDS) is SavedImportResult.Imported)
+            assertEquals(!permanent, Library(disk).isSaved("alpha"))
+        }
+    }
+
+    @Test fun failedWaiterFollowsOnlyEditsThatCarryItsSnapshot() {
+        for (rolledBack in listOf(true, false)) {
+            val stream = LibraryWriteQueue.Stream()
+            val waiter = CompletableFuture<Boolean>()
+            stream.enqueue(1L, { throw IOException("first") }, {}, {
+                stream.enqueue(2L, {}, {}, { false })
+                rolledBack
+            }, waiter)
+            assertEquals(!rolledBack, waiter.get(5, TimeUnit.SECONDS))
+            Library.flushPendingWrites()
+        }
+    }
+
+    @Test fun callbackFailuresKeepTheWorkerAliveAndReportTheActualWriteResult() {
+        val issues = AtomicInteger()
+        val stream = LibraryWriteQueue.Stream { issues.incrementAndGet() }
+        val failed = CompletableFuture<Boolean>()
+        val committed = CompletableFuture<Boolean>()
+        val next = CompletableFuture<Boolean>()
+        lateinit var worker: Thread
+        stream.enqueue(1L, {
+            worker = Thread.currentThread()
+            throw IOException("write failed")
+        }, {}, {
+            stream.enqueue(2L, {}, { error("could not publish") }, { false }, committed)
+            error("could not roll back")
+        }, failed)
+        assertFalse(failed.get(5, TimeUnit.SECONDS))
+        assertTrue(committed.get(5, TimeUnit.SECONDS))
+        assertEquals(2, issues.get())
+        stream.enqueue(3L, { check(worker === Thread.currentThread()) }, {}, { true }, next)
+        assertTrue(next.get(5, TimeUnit.SECONDS))
+    }
 
     @Test fun savedCollectionsPreserveMembershipAndOrderAcrossReopen() {
         for (size in listOf(100, 1_000, 10_000, 50_000)) {
@@ -440,6 +611,105 @@ class LibraryStorageTests {
         assertEquals(lib.saved, reopened.saved)
         assertEquals(lib.recent, reopened.recent)
         assertNull(reopened.storageIssue)
+    }
+
+    @Test
+    fun importReconcilesAddsAndRemovesMadeWhilePlanning() {
+        val folder = tempFolder("optimistic-import")
+        val lib = Library(folder)
+        lib.setSaved("drop", true)
+        lib.setSaved("keep", true)
+        Library.flushPendingWrites()
+
+        val incomingWords = listOf("drop", "new")
+        val trigger = AtomicBoolean(true)
+        val incoming = object : AbstractList<String>() {
+            override val size: Int
+                get() {
+                    if (trigger.compareAndSet(true, false)) {
+                        lib.setSaved("during", true)
+                        lib.setSaved("drop", false)
+                    }
+                    return incomingWords.size
+                }
+            override fun get(index: Int): String = incomingWords[index]
+        }
+        val result = lib.importSavedDurable(incoming)
+        assertEquals(SavedImportResult.Imported(ImportSummary(added = 2, duplicates = 0, unavailable = 0)), result)
+        val expected = listOf("during", "keep", "drop", "new")
+        assertEquals(expected, lib.saved)
+        for (word in expected) assertTrue("Expected membership for $word", lib.isSaved(word))
+        Library.flushPendingWrites()
+        val reopened = Library(folder)
+        assertEquals(expected, reopened.saved)
+        assertNull(reopened.storageIssue)
+        assertTrue("Expected .good mirror", File(folder, "saved.json.good").isFile)
+    }
+
+    @Test
+    fun overlappingImportsReconcileMembershipAndPersistLatestOrder() {
+        val folder = tempFolder("overlap-imports")
+        val lib = Library(folder)
+        lib.setSaved("base", true)
+        Library.flushPendingWrites()
+
+        val innerWords = listOf("shared", "a")
+        val outerWords = listOf("shared", "b")
+        val trigger = AtomicBoolean(true)
+        var innerResult: SavedImportResult? = null
+        val outer = object : AbstractList<String>() {
+            override val size: Int
+                get() {
+                    if (trigger.compareAndSet(true, false)) {
+                        innerResult = lib.importSavedDurable(innerWords)
+                    }
+                    return outerWords.size
+                }
+            override fun get(index: Int): String = outerWords[index]
+        }
+        val outerResult = lib.importSavedDurable(outer)
+        assertEquals(SavedImportResult.Imported(ImportSummary(added = 2, duplicates = 0, unavailable = 0)), innerResult)
+        assertEquals(SavedImportResult.Imported(ImportSummary(added = 1, duplicates = 1, unavailable = 0)), outerResult)
+        val expected = listOf("base", "shared", "a", "b")
+        assertEquals(expected, lib.saved)
+        for (word in expected) assertTrue("Expected membership for $word", lib.isSaved(word))
+        Library.flushPendingWrites()
+        val reopened = Library(folder)
+        assertEquals(expected, reopened.saved)
+        assertNull(reopened.storageIssue)
+    }
+
+    @Test
+    fun staleGenerationQueuedAfterNewerWriteStartedIsDropped() {
+        Library.flushPendingWrites()
+        val stream = LibraryWriteQueue.Stream()
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val order = CopyOnWriteArrayList<String>()
+        stream.enqueue(
+            generation = 2L,
+            perform = {
+                started.countDown()
+                assertTrue(release.await(5, TimeUnit.SECONDS))
+                order += "g2"
+            },
+            onSuccess = {},
+            onFailure = { false },
+        )
+        assertTrue(started.await(5, TimeUnit.SECONDS))
+        val staleWaiter = CompletableFuture<Boolean>()
+        stream.enqueue(
+            generation = 1L,
+            perform = { order += "g1" },
+            onSuccess = {},
+            onFailure = { false },
+            waiter = staleWaiter,
+        )
+        release.countDown()
+        Library.flushPendingWrites()
+        assertEquals(listOf("g2"), order.toList())
+        assertTrue(staleWaiter.isDone)
+        assertFalse(staleWaiter.get(5, TimeUnit.SECONDS))
     }
 
     private class FaultyStore(

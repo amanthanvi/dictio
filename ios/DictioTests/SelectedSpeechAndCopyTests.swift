@@ -8,6 +8,42 @@ import UIKit
 struct SelectedSpeechTests {
     private let lexicon = Lexicon.shared
 
+    @MainActor @Test func leavingDuringVoiceDiscoveryDiscardsTheRequest() async {
+        let started = AsyncStream<Void>.makeStream()
+        let resume = AsyncStream<Void>.makeStream()
+        let speaker = EntrySpeaker {
+            started.continuation.yield()
+            for await _ in resume.stream { break }
+            return nil
+        }
+        let owner = UUID()
+        var failed = false
+        let request = speaker.request("serene", owner: owner) { failed = true }
+        for await _ in started.stream { break }
+        speaker.stopIfOwned(by: owner)
+        resume.continuation.finish()
+        await request.value
+        #expect(!failed)
+    }
+
+    @MainActor @Test func onlyTheLastTapReceivesTheVoiceResult() async {
+        let resume = AsyncStream<Void>.makeStream()
+        let speaker = EntrySpeaker {
+            for await _ in resume.stream { break }
+            return nil
+        }
+        let first = UUID()
+        let second = UUID()
+        var failures = [String]()
+        let old = speaker.request("serene", owner: first) { failures.append("serene") }
+        let next = speaker.request("calm", owner: second) { failures.append("calm") }
+        speaker.stopIfOwned(by: first)
+        let latest = speaker.request("calm", owner: second) { failures.append("latest") }
+        resume.continuation.finish()
+        for request in [old, next, latest] { await request.value }
+        #expect(failures == ["latest"])
+    }
+
     @Test(arguments: ["lead", "bow", "read", "tear", "wind", "live", "bass", "minute", "present", "wound", "row", "sow", "close", "use"])
     func heteronymsAreNotSpoken(word: String) throws {
         let page = try #require(lexicon.page(word))
@@ -188,6 +224,88 @@ struct SelectedCopyTests {
         let interaction = try #require(view.interactions.compactMap { $0 as? UIContextMenuInteraction }.first)
         let config = view.contextMenuInteraction(interaction, configurationForMenuAtLocation: CGPoint(x: 10, y: 10))
         #expect(config != nil)
+    }
+
+    @Test func relatedWordsCopyCacheTracksListChangesAndInstallsMenu() throws {
+        var copied: [(String, String?)] = []
+        CopySupport.sink = { copied.append(($0, $1)) }
+        defer { CopySupport.sink = nil }
+
+        let view = RelatedWordsView()
+        view.update(
+            title: "Similar",
+            words: ["calm", "peaceful"],
+            hiddenCount: 2,
+            titleFont: Self.subheadlineFont(),
+            wordFont: Self.subheadlineFont(semibold: true),
+            rtl: false,
+            dark: false,
+            highContrast: false,
+            open: { _ in },
+            expand: {}
+        )
+        _ = view.measure(width: 280)
+        let firstLayout = try #require(view.currentLayout)
+        let calmChip = try #require(firstLayout.chips.first { $0.kind == .word("calm") })
+        let calmPoint = CGPoint(x: calmChip.rect.midX, y: calmChip.rect.midY)
+        let initial = try #require(view.copyActions(at: calmPoint))
+        #expect(initial.actions.map(\.text) == ["calm", "calm, peaceful"])
+
+        // Changing the visible words refreshes both the joined copy text and AX elements.
+        view.update(
+            title: "Similar",
+            words: ["calm", "peaceful", "tranquil"],
+            hiddenCount: 1,
+            titleFont: Self.subheadlineFont(),
+            wordFont: Self.subheadlineFont(semibold: true),
+            rtl: false,
+            dark: false,
+            highContrast: false,
+            open: { _ in },
+            expand: {}
+        )
+        _ = view.measure(width: 280)
+        let updatedLayout = try #require(view.currentLayout)
+        let updatedChip = try #require(updatedLayout.chips.first { $0.kind == .word("calm") })
+        let updatedPoint = CGPoint(x: updatedChip.rect.midX, y: updatedChip.rect.midY)
+        let updated = try #require(view.copyActions(at: updatedPoint))
+        #expect(updated.actions.map(\.text) == ["calm", "calm, peaceful, tranquil"])
+
+        // Changing the full list behind a collapsed group updates Copy all and AX.
+        view.allWordsForCopy = ["calm", "peaceful", "tranquil", "placid"]
+        let full = try #require(view.copyActions(at: updatedPoint))
+        #expect(full.actions.map(\.text) == ["calm", "calm, peaceful, tranquil, placid"])
+        let elements = try #require(view.accessibilityElements as? [UIAccessibilityElement])
+        let firstElement = try #require(elements.first)
+        let copyAll = try #require(firstElement.accessibilityCustomActions?.last)
+        #expect(copyAll.name == "Copy all")
+        let handler = try #require(copyAll.actionHandler)
+        #expect(handler(copyAll))
+        #expect(copied.last?.0 == "calm, peaceful, tranquil, placid")
+        #expect(copied.last?.1 == "Copied all")
+
+        // Clearing the full list falls back to the visible words without stale copy text.
+        view.allWordsForCopy = nil
+        let fallback = try #require(view.copyActions(at: updatedPoint))
+        #expect(fallback.actions.map(\.text) == ["calm", "calm, peaceful, tranquil"])
+
+        // A copy target that starts empty installs its context menu when data arrives.
+        let menuView = RelatedWordsView()
+        menuView.update(
+            title: "Similar",
+            words: [],
+            hiddenCount: 0,
+            titleFont: Self.subheadlineFont(),
+            wordFont: Self.subheadlineFont(semibold: true),
+            rtl: false,
+            dark: false,
+            highContrast: false,
+            open: { _ in },
+            expand: {}
+        )
+        #expect(menuView.interactions.compactMap { $0 as? UIContextMenuInteraction }.isEmpty)
+        menuView.allWordsForCopy = ["calm"]
+        #expect(menuView.interactions.contains { $0 is UIContextMenuInteraction })
     }
 
     @Test func relatedWordsCopyCoversSingleWordAllWordsAndAccessibility() throws {

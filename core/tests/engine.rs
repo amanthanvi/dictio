@@ -53,7 +53,11 @@ fn pack(block: usize) -> Pack {
     write(items, block)
 }
 
-fn write(mut items: Vec<write::Item>, block: usize) -> Pack {
+fn write(items: Vec<write::Item>, block: usize) -> Pack {
+    open_bytes(&write_bytes(items, block))
+}
+
+fn write_bytes(mut items: Vec<write::Item>, block: usize) -> Vec<u8> {
     items.sort_by(|a, b| a.key.cmp(&b.key));
     let blocks: Vec<_> = write::blocks(&items, block)
         .into_iter()
@@ -62,10 +66,13 @@ fn write(mut items: Vec<write::Item>, block: usize) -> Pack {
             (first, b.len(), frame)
         })
         .collect();
+    write::assemble(&items, &blocks, r#"{"edition":"test"}"#)
+}
+
+fn open_bytes(body: &[u8]) -> Pack {
     // An offset, because Android maps the dictionary from the middle of the APK.
     let mut bytes = vec![7; 4099];
-    let body = write::assemble(&items, &blocks, r#"{"edition":"test"}"#);
-    bytes.extend(&body);
+    bytes.extend(body);
     let mut file = tempfile::tempfile().unwrap();
     std::io::Write::write_all(&mut file, &bytes).unwrap();
     Pack::open(&file, 4099, body.len()).unwrap()
@@ -199,6 +206,100 @@ fn search_answers_and_spelling_recovery_in_the_real_edition() {
 }
 
 #[test]
+fn prefix_bounds_and_rank_pruning_match_a_complete_sort() {
+    let mut items = Vec::new();
+    for i in 0..3000u32 {
+        let display = format!("{}{:04}", if i % 2 == 0 { "car" } else { "carry" }, i);
+        let score = ((i * 73) % 128) as u8 | if i % 5 == 0 { ALIAS } else { 0 };
+        items.push(write::Item {
+            key: key(&display),
+            rank: score,
+            display,
+            preview: "noun\tAn item.".into(),
+            json: entry("An item."),
+        });
+    }
+    for word in ["car", "Car", "CAR", "cár", "Z", "λ", "蛋"] {
+        items.push(write::Item {
+            key: key(word),
+            rank: 51,
+            display: word.to_owned(),
+            preview: "noun\tA spelling.".into(),
+            json: entry("A spelling."),
+        });
+    }
+    let p = write(items, 4096);
+    let keys: Vec<_> = (0..p.len())
+        .map(|i| key(p.record(i).unwrap().display()))
+        .collect();
+    for prefix in [
+        "", "a", "c", "ca", "car", "car1", "carr", "carry", "d", "z", "zz", "λ", "蛋", "龍",
+    ] {
+        let start = keys.partition_point(|k| k.as_str() < prefix);
+        let count = keys[start..]
+            .iter()
+            .take_while(|k| k.starts_with(prefix))
+            .count();
+        assert_eq!(
+            p.prefix(prefix),
+            start as u32..(start + count) as u32,
+            "{prefix}"
+        );
+    }
+    for prefix in ["c", "car", "car1", "carry", "car"] {
+        let skip = (prefix == "car").then(|| p.spelled("car").unwrap());
+        let mut all = p
+            .prefix(prefix)
+            .filter(|&id| Some(id) != skip)
+            .collect::<Vec<_>>();
+        all.sort_by_key(|&id| {
+            let rank = i32::from(p.ranks()[id as usize] & !ALIAS);
+            let score = if keys[id as usize] == prefix {
+                rank + 20
+            } else if p.is_alias(id) {
+                rank - 30
+            } else {
+                rank
+            };
+            (-score, id)
+        });
+        let expected = skip
+            .into_iter()
+            .chain(all)
+            .map(|id| p.record(id).unwrap().display().to_owned())
+            .collect::<Vec<_>>();
+        for limit in [1, 8, 40, 150, 1000, 5000] {
+            let actual: Vec<_> = p
+                .suggest(prefix, limit)
+                .hits
+                .into_iter()
+                .map(|h| h.word)
+                .collect();
+            assert_eq!(
+                actual,
+                expected[..limit.min(expected.len())],
+                "{prefix} {limit}"
+            );
+        }
+    }
+}
+
+#[test]
+fn large_shelf_batches_keep_order_spelling_and_repeats() {
+    let p = pack(160);
+    let shelf = [
+        "Polish", "missing", "cat", "went", "polish", "café", "Café", "cat",
+    ];
+    let expected = p.rows(shelf.into_iter());
+    let requests: Vec<_> = shelf.into_iter().cycle().take(8 * 137).collect();
+    let actual = p.rows(requests.into_iter());
+    assert_eq!(actual.len(), expected.len() * 137);
+    for group in actual.chunks(expected.len()) {
+        assert_eq!(group, &expected);
+    }
+}
+
+#[test]
 fn typo_ranking_keeps_shared_keys_and_prefers_the_same_first_letter() {
     // All are one edit from "cot". A different first letter costs 25 points.
     // "coat" and "Coat" share a key. Equal scores keep dictionary order.
@@ -245,6 +346,10 @@ fn rare_words_fill_the_places_that_forms_leave() {
 /// A few thousand made-up words of every rarity: many share an ending, a key
 /// or a beginning, and some are forms of others.
 fn crowded() -> Pack {
+    write(crowded_items(), 500)
+}
+
+fn crowded_items() -> Vec<write::Item> {
     let mut seed = 11u32;
     let mut random = |n: usize| {
         seed ^= seed << 13;
@@ -272,7 +377,288 @@ fn crowded() -> Pack {
             json: if form { redirect(base, "form") } else { entry("A word.") },
         }
     });
-    write(items.collect(), 500)
+    items.collect()
+}
+
+#[test]
+fn app_copy_preserves_rank_ties_spelling_groups_forms_and_unicode() {
+    let mut items = crowded_items();
+    // Exercise a multi-byte posting. All spellings share one normalized key.
+    for mask in 0..16 {
+        let word: String = "reading"
+            .chars()
+            .enumerate()
+            .map(|(i, ch)| {
+                if mask & (1 << i) == 0 {
+                    ch
+                } else {
+                    ch.to_ascii_uppercase()
+                }
+            })
+            .collect();
+        items.push(write::Item {
+            key: key(&word),
+            rank: 75,
+            display: word,
+            preview: "noun\tA book.".into(),
+            json: entry("A book."),
+        });
+    }
+    let mut bytes = write_bytes(items, 500);
+    let base = open_bytes(&bytes);
+    let index = base.mobile_index().unwrap();
+    assert!(!base.has_mobile_index());
+    assert_eq!(index, base.mobile_index().unwrap());
+    bytes.extend(index);
+    let app = open_bytes(&bytes);
+    assert!(app.has_mobile_index());
+    assert!(app.mobile_index().is_err());
+    let mut damaged = bytes.clone();
+    // Last suffix posting, just before the checksum.
+    let offset = damaged.len() - 5;
+    damaged[offset] ^= 1;
+    assert!(!open_bytes(&damaged).has_mobile_index());
+    for pattern in [
+        "a*",
+        "a**",
+        "*ing",
+        "*?ing",
+        "?*ing",
+        "*?o?ing",
+        "*d*ing",
+        "*gy",
+        "?gy",
+        "*a",
+        "*ba",
+        "*ð",
+        "*字",
+        "??*字",
+        "字*ing",
+        "*?字",
+        "*a*o*",
+        "*doesnotexist",
+        "*reading",
+    ] {
+        for limit in [0, 1, 4, 10, 40, 500, usize::MAX] {
+            assert_eq!(
+                app.suggest(pattern, limit),
+                base.suggest(pattern, limit),
+                "{pattern} {limit}"
+            );
+        }
+    }
+}
+
+#[test]
+fn damaged_or_truncated_app_index_keeps_the_dictionary_usable() {
+    let original = write_bytes(crowded_items(), 500);
+    let base = open_bytes(&original);
+    let tail = base.mobile_index().unwrap();
+    let summary_len = u32::from_le_bytes(tail[8..12].try_into().unwrap()) as usize;
+    for cut in [
+        0,
+        1,
+        8,
+        11,
+        summary_len,
+        summary_len + 4,
+        tail.len() / 2,
+        tail.len() - 1,
+        tail.len(),
+    ] {
+        let mut bytes = original.clone();
+        bytes.extend(&tail[..cut]);
+        if cut == tail.len() {
+            // Damage a compressed mask without touching the published data.
+            let masks = original.len() + summary_len + 4 + 8 + (26 + 26 * 26) * 4;
+            bytes[masks] ^= 0x80;
+        }
+        let pack = open_bytes(&bytes);
+        assert!(!pack.has_mobile_index());
+        for pattern in ["a", "ba", "*ing", "*o", "??*gy", "*字", "ab*"] {
+            assert_eq!(
+                pack.suggest(pattern, 40),
+                base.suggest(pattern, 40),
+                "{cut} {pattern}"
+            );
+        }
+    }
+    let mut checksum = tail.clone();
+    *checksum.last_mut().unwrap() ^= 1;
+    let mut extra = tail.clone();
+    extra.extend_from_slice(&[0; 4]);
+    // Same number of keys and headwords, different spellings.
+    let mut different = crowded_items();
+    for item in &mut different {
+        item.key.insert(0, 'x');
+    }
+    let foreign = write(different, 500).mobile_index().unwrap();
+    let mut ranked = crowded_items();
+    ranked[0].rank ^= 1;
+    let reranked = write(ranked, 500).mobile_index().unwrap();
+    for trailer in [checksum, extra, foreign, reranked] {
+        let mut bytes = original.clone();
+        bytes.extend(trailer);
+        let pack = open_bytes(&bytes);
+        assert!(!pack.has_mobile_index());
+        assert_eq!(pack.suggest("*ing", 40), base.suggest("*ing", 40));
+    }
+}
+
+#[test]
+fn indexed_summaries_match_plain_records_and_fall_back_on_damage() {
+    let original = write_bytes(crowded_items(), 500);
+    let base = open_bytes(&original);
+    let tail = base.mobile_index().unwrap();
+    let size = u32::from_le_bytes(tail[8..12].try_into().unwrap()) as usize;
+    assert!(size > 100);
+    for damage in [
+        None,
+        Some(0),
+        Some(10),
+        Some(13),
+        Some(19),
+        Some(size - 1),
+        Some(size + 2),
+    ] {
+        let mut bytes = original.clone();
+        bytes.extend_from_slice(&tail);
+        if let Some(index) = damage {
+            bytes[original.len() + index] ^= 0x80;
+        }
+        let app = open_bytes(&bytes);
+        assert_eq!(app.has_mobile_index(), damage.is_none());
+        for query in ["a", "A", "b", "ba", "olo", "ð", "字", "ing", "i*", "*a*"] {
+            for limit in [40, 1, 4, 8, 80] {
+                assert_eq!(
+                    app.suggest(query, limit),
+                    base.suggest(query, limit),
+                    "{damage:?} {query} {limit}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn indexed_patterns_match_plain_walks_across_groups_and_rank_cutoffs() {
+    let mut items = Vec::new();
+    // Keep more than 16 KiB of unresolved postings for the "test" ending
+    // so mixed patterns also exercise the filtered forward walk.
+    for i in 0..28_000 {
+        let ending = match i {
+            127 | 1023 | 16_999 => "éqz",
+            _ if i % 89 == 0 => "equa",
+            _ if i % 61 == 0 => "a字b",
+            _ if i % 3 == 0 => "reading",
+            _ => "test",
+        };
+        let initial = match i {
+            128 | 27_998 => 'z',
+            256 => '字',
+            _ => 'w',
+        };
+        let word = format!("{initial}{i:05}{ending}");
+        for display in [word.clone(), word.to_uppercase()]
+            .into_iter()
+            .take(if i == 127 || i == 128 { 2 } else { 1 })
+        {
+            items.push(write::Item {
+                key: key(&display),
+                rank: 58 + (i % 5) as u8,
+                display,
+                preview: "noun\tword".into(),
+                json: entry("Word."),
+            });
+        }
+    }
+    let mut bytes = write_bytes(items, 4096);
+    let base = open_bytes(&bytes);
+    bytes.extend(base.mobile_index().unwrap());
+    let indexed = open_bytes(&bytes);
+    assert!(indexed.has_mobile_index());
+    for pattern in [
+        "*st*", "*e*", "*e*z*", "*qz*", "*q?*", "*qua*", "*a?b*", "*字*", "*éqz*", "w*ing",
+        "w001*st", "w**t", "*test", "*?test", "?*test", "*st", "*0????test", "*1????test",
+        "*w?????test",
+        "*z?????test",
+        "*字?????test",
+        "*z*test", "*t*t*",
+    ] {
+        for limit in [1, 40, 128] {
+            let expected = base.suggest(pattern, limit);
+            assert!(!expected.hits.is_empty(), "{pattern}");
+            assert_eq!(
+                indexed.suggest(pattern, limit),
+                expected,
+                "{pattern} {limit}"
+            );
+        }
+    }
+}
+
+#[test]
+fn suffix_buckets_keep_terminals_and_filter_longer_endings() {
+    let mut words = vec!["a".to_owned(), "ba".into(), "BA".into(), "aba".into(), "字".into(), "a字".into()];
+    let long = "z".repeat(65);
+    for i in 0..1100 {
+        words.push(format!("record{i:04}ba"));
+        // More than one bucket can share an ending longer than a full glob.
+        words.push(format!("word{i:04}{long}"));
+        if i < 280 {
+            words.push(format!("record{i:04}za"));
+        }
+    }
+    let items = words.into_iter().enumerate().map(|(i, display)| write::Item {
+        key: key(&display),
+        rank: (i % 60) as u8,
+        display,
+        preview: "noun\tword".into(),
+        json: entry("Word."),
+    }).collect();
+    let mut bytes = write_bytes(items, 2048);
+    let plain = open_bytes(&bytes);
+    bytes.extend(plain.mobile_index().unwrap());
+    let app = open_bytes(&bytes);
+    assert!(app.has_mobile_index());
+    let longest = format!("*{}", &long[..60]);
+    for pattern in [
+        "*a", "*ba", "*?ba", "?*ba", "*aba", "*za", "*1za", "*876ba", "?*字", "*xyz字", "r*7?ba",
+        "*unlistedba", "*a?a", "*b?a", "*??a", "*?z?", "*?a字", "*字?a", "*?字", "*?b?a",
+        "*9?ba", "*1??ba", "*z??zz", "record?*a", "r*?b?", &longest,
+    ] {
+        for limit in [1, 40, 2000] {
+            assert_eq!(app.suggest(pattern, limit), plain.suggest(pattern, limit), "{pattern} {limit}");
+        }
+    }
+}
+
+#[test]
+fn mobile_index_rejects_empty_keys() {
+    let item = write::Item {
+        key: String::new(),
+        display: "?".into(),
+        preview: "noun\ttest".into(),
+        rank: 1,
+        json: entry("test"),
+    };
+    assert!(write(vec![item], 500).mobile_index().is_err());
+}
+
+#[test]
+fn simultaneous_first_lookups_share_index_validation() {
+    let mut bytes = write_bytes(crowded_items(), 500);
+    let base = open_bytes(&bytes);
+    bytes.extend(base.mobile_index().unwrap());
+    let app = open_bytes(&bytes);
+    std::thread::scope(|scope| {
+        for pattern in ["a", "ba", "*ing", "*o", "??*gy", "*字"] {
+            let (base, app) = (&base, &app);
+            scope.spawn(move || {
+                assert_eq!(app.suggest(pattern, 40), base.suggest(pattern, 40));
+            });
+        }
+    });
 }
 
 /// What a pattern should find, by looking at every word in the dictionary.
@@ -312,8 +698,28 @@ fn matches_by_hand(p: &Pack, pattern: &str, limit: usize) -> Vec<String> {
 fn patterns_find_exactly_what_a_full_reading_would() {
     let p = crowded();
     for pattern in [
-        "*ology", "*olo*", "*ing", "*s", "a*", "b*gy", "*a*b*", "?a*", "?b", "??a", "*ð", "?ð*", "*字?", "o*o", "*ologying", "*ba *",
-        "an?s", "*sss*", "gy*olo", "*?ing",
+        "*ology",
+        "*olo*",
+        "*ing",
+        "*s",
+        "a*",
+        "b*gy",
+        "*a*b*",
+        "?a*",
+        "?b",
+        "??a",
+        "*ð",
+        "?ð*",
+        "*字?",
+        "o*o",
+        "*ologying",
+        "*ba *",
+        "an?s",
+        "??ing",
+        "a?o?",
+        "*sss*",
+        "gy*olo",
+        "*?ing",
     ] {
         for limit in [1, 4, 15, 40, 150, 5_000] {
             let found: Vec<String> = p.suggest(pattern, limit).hits.into_iter().map(|h| h.word).collect();
@@ -389,7 +795,14 @@ fn random_text_never_panics_on_the_real_dictionary() {
 fn real() -> Pack {
     let path = std::env::var("DICTIO_PACK").expect("DICTIO_PACK");
     let file = std::fs::File::open(path).unwrap();
-    Pack::open(&file, 0, file.metadata().unwrap().len() as usize).unwrap()
+    let pack = Pack::open(&file, 0, file.metadata().unwrap().len() as usize).unwrap();
+    if std::env::var_os("DICTIO_EXPECT_INDEX").is_some() {
+        assert!(
+            pack.has_mobile_index(),
+            "the mobile dictionary must contain working summary and wildcard tables"
+        );
+    }
+    pack
 }
 
 /// Reads the whole dictionary: every page opens and has something to show, and

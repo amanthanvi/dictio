@@ -7,6 +7,46 @@ import Testing
 struct EntryInteractionTests {
     private let lexicon = Lexicon.shared
 
+    @Test func firstPartOfEachHomographShowsItsNumberWhenJumping() throws {
+        let page = try #require(lexicon.page("bank"))
+        let plan = EntryPlan.build(for: page)
+        let headers = plan.blocks.filter {
+            if case .homographHeader = $0.kind { return true }
+            return false
+        }
+        #expect(headers.count >= 2)
+        for header in headers {
+            guard case .homographHeader(let number) = header.kind else { continue }
+            let sections = plan.sections.filter { $0.title.hasSuffix(" · \(number)") }
+            #expect(sections.first?.id == header.id)
+            for later in sections.dropFirst() {
+                #expect(later.id > header.id)
+            }
+        }
+    }
+
+    @Test func remountingAPassageDoesNotRestoreClearedOrPrivateHistory() throws {
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let library = Library(folder: folder)
+        let route = Route(word: "serene")
+        route.recordVisit(in: library)
+        library.finishVisits()
+        #expect(library.recent == ["serene"])
+        library.clearRecent()
+        route.recordVisit(in: library)
+        library.setRecordsRecent(false)
+        let paused = Route(word: "calm")
+        paused.recordVisit(in: library)
+        library.setRecordsRecent(true)
+        paused.recordVisit(in: library)
+        library.finishVisits()
+        #expect(library.recent.isEmpty)
+        Route(word: "serene").recordVisit(in: library)
+        library.finishVisits()
+        #expect(library.recent == ["serene"])
+    }
+
     private struct FlatRow: Equatable {
         let kind: String
         let detail: String
@@ -133,7 +173,7 @@ struct EntryInteractionTests {
             gloss: "Visible second",
             to: "",
             examples: ["Example sentence."],
-            similar: [],
+            similar: (0..<12).map { "word \($0)" },
             opposite: [],
             sub: [
                 Sense(label: "", gloss: "Folded sub", to: "", examples: [], similar: [], opposite: [], sub: [], more: true),
@@ -157,7 +197,14 @@ struct EntryInteractionTests {
 
         let plan = EntryPlan.build(for: page)
         #expect(flattenPlan(plan, expanded: false) == flattenReference(page.entry, expanded: false))
+        let first = plan.visibleBlocks[1].id
+        let expanded = ExpandedRelatedWords.Group(block: first, title: "Similar")
+        plan.expandedWords.groups.insert(expanded)
         #expect(flattenPlan(plan, expanded: true) == flattenReference(page.entry, expanded: true))
+        #expect(plan.visibleBlocks[3].id == first)
+        #expect(plan.expandedWords.groups.contains(.init(block: plan.visibleBlocks[3].id, title: "Similar")))
+        #expect(!plan.expandedWords.groups.contains(.init(block: first, title: "Opposite")))
+        #expect(EntryPlan.build(for: page).expandedWords.groups.isEmpty)
 
         let shifting = plan.blocks.compactMap { block -> SenseItem? in
             if case .sense(let item, let fold) = block.kind, fold != nil { return item }
@@ -190,6 +237,8 @@ struct EntryInteractionTests {
         #expect(routeTwoSlotA.item == nil)
         let initialReveal = routeOne.reveal
         #expect(initialReveal?.id == sourceA)
+        routeOne.visibilityChanged(for: sourceA, visible: true)
+        #expect(routeOne.visibleSource == sourceA)
 
         // Collapsing keeps reading position (no reveal bump) and keeps selection.
         routeOne.toggleCollapse()
@@ -205,6 +254,10 @@ struct EntryInteractionTests {
 
         // Switching to another sentence clears only the previous owner.
         routeOne.show(InlineDefinition(source: sourceB, index: 3, hit: hitB))
+        #expect(routeOne.visibleSource == nil)
+        routeOne.visibilityChanged(for: sourceB, visible: true)
+        routeOne.visibilityChanged(for: sourceA, visible: false)
+        #expect(routeOne.visibleSource == sourceB)
         #expect(slotA.item == nil)
         #expect(slotA.selectedIndex == nil)
         #expect(slotB.item?.hit.word == "flow")
@@ -222,6 +275,7 @@ struct EntryInteractionTests {
         #expect(routeOne.current?.source == sourceB)
         routeOne.clearIfOwned(by: [sourceB.sense])
         #expect(routeOne.current == nil)
+        #expect(routeOne.visibleSource == nil)
         #expect(slotB.item == nil)
         #expect(slotB.selectedIndex == nil)
     }

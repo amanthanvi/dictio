@@ -212,14 +212,23 @@ enum LibraryFormat {
         output.append("\"")
     }
 
+    static func readImport(
+        from url: URL, kind: SavedImportKind? = nil, maxBytes: Int = maxImportBytes
+    ) throws(SavedImportError) -> (Data, SavedImportKind) {
+        let accessing = url.startAccessingSecurityScopedResource()
+        defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+        let detected = kind ?? SavedImportKind.detect(url: url)
+        return (try readRegularFile(from: url, maxBytes: maxBytes), detected)
+    }
+
     /// Reads a local regular file up to `maxBytes`, handling security-scoped URLs cleanly.
     static func readBoundedData(from url: URL, maxBytes: Int = maxImportBytes) throws(SavedImportError) -> Data {
-        let accessing = url.startAccessingSecurityScopedResource()
-        defer {
-            if accessing { url.stopAccessingSecurityScopedResource() }
-        }
+        try readImport(from: url, maxBytes: maxBytes).0
+    }
+
+    private static func readRegularFile(from url: URL, maxBytes: Int) throws(SavedImportError) -> Data {
         let path = url.path
-        let fd = path.withCString { Darwin.open($0, O_RDONLY | O_CLOEXEC) }
+        let fd = path.withCString { Darwin.open($0, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC) }
         guard fd >= 0 else {
             throw .readFailed(LibraryDiagnostics.posixMessage(errno, context: "Could not read file"))
         }

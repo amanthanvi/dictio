@@ -3,48 +3,50 @@ import SwiftUI
 import UIKit
 
 /// Prose in which every word can be tapped to look it up.
-struct WordText: View {
-    var label = ""
-    var text: String
-    var faint = false
-    var selected: Int?
-    var open: (_ word: String, _ sentenceStart: Bool, _ index: Int) -> Void
+struct WordText: UIViewRepresentable {
+    let label: String
+    let text: String
+    let faint: Bool
+    let selected: Int?
+    let font: CTFont
+    let copyActions: [ProseCopyAction]
+    let open: (_ word: String, _ sentenceStart: Bool, _ index: Int) -> Void
 
-    @Environment(\.font) private var font
-    @Environment(\.fontResolutionContext) private var fontContext
-    @Environment(\.layoutDirection) private var layoutDirection
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
-    @Environment(\.proseCopyActions) private var copyActions
+    func makeUIView(context: Context) -> ProseTextView {
+        ProseTextView()
+    }
 
-    var body: some View {
-        let baseFont = font ?? .body
-        let resolvedFont = baseFont.resolve(in: fontContext).ctFont
-        let resolvedLabelFont: CTFont? = label.isEmpty ? nil : baseFont.italic().resolve(in: fontContext).ctFont
-        let firstBaseline = ceil(CTFontGetAscent(resolvedFont))
-        ProseRepresentable(
+    func updateUIView(_ uiView: ProseTextView, context: Context) {
+        uiView.copyActions = copyActions
+        uiView.update(
             label: label,
             text: text,
             faint: faint,
             selected: selected,
-            font: resolvedFont,
-            labelFont: resolvedLabelFont,
-            rtl: layoutDirection == .rightToLeft,
-            dark: colorScheme == .dark,
-            highContrast: colorSchemeContrast == .increased,
-            copyActions: copyActions,
+            font: font,
+            labelFont: label.isEmpty ? nil : Font.subheadline.italic().resolve(in: context.environment.fontResolutionContext).ctFont,
+            rtl: context.environment.layoutDirection == .rightToLeft,
+            dark: context.environment.colorScheme == .dark,
+            highContrast: context.environment.colorSchemeContrast == .increased,
             open: open
         )
-        .alignmentGuide(.firstTextBaseline) { _ in firstBaseline }
     }
 
-    nonisolated static func words(in text: String) -> [Range<String.Index>] {
-        // Most English prose is plain ASCII. Use the full grapheme-aware
-        // expression for anything else, including curly quotes and accents.
-        let bytes = text.utf8
-        guard bytes.allSatisfy({ $0 < 128 }) else {
-            return text.ranges(of: /[\p{L}\p{N}]+(?:['’\-][\p{L}\p{N}]+)*/)
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: ProseTextView, context: Context) -> CGSize? {
+        if let width = proposal.width {
+            if width <= 0 { return CGSize(width: 0, height: uiView.singleLineHeight) }
+            if !width.isFinite { return uiView.measure(width: 10_000) }
+            return uiView.measure(width: width)
         }
+        return uiView.measure(width: 10_000)
+    }
+}
+
+extension WordText {
+    nonisolated static func words(in text: String) -> [Range<String.Index>] {
+        // Most English prose is plain ASCII. Scan it in one pass and fall back
+        // to grapheme-aware matching for anything else, including curly quotes.
+        let bytes = text.utf8
         func letterOrDigit(_ b: UInt8) -> Bool {
             switch b {
             case 48...57, 65...90, 97...122: true
@@ -52,9 +54,13 @@ struct WordText: View {
             }
         }
         var result: [Range<String.Index>] = []
+        result.reserveCapacity(max(1, bytes.count / 6))
         var start: String.Index?
         for i in bytes.indices {
             let byte = bytes[i]
+            if byte >= 128 {
+                return unicodeWords(in: text)
+            }
             if letterOrDigit(byte) {
                 if start == nil { start = i }
             } else if let first = start {
@@ -63,6 +69,48 @@ struct WordText: View {
                    next < bytes.endIndex, letterOrDigit(bytes[next]) { continue }
                 result.append(first..<i)
                 start = nil
+            }
+        }
+        if let start { result.append(start..<text.endIndex) }
+        return result
+    }
+
+    private nonisolated static func isWordCharacter(_ character: Character) -> Bool {
+        guard let scalar = character.unicodeScalars.first else { return false }
+        return switch scalar.properties.generalCategory {
+        case .uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .modifierLetter, .otherLetter,
+             .decimalNumber, .letterNumber, .otherNumber:
+            true
+        default:
+            false
+        }
+    }
+
+    private nonisolated static func unicodeWords(in text: String) -> [Range<String.Index>] {
+        var result: [Range<String.Index>] = []
+        result.reserveCapacity(max(1, text.utf8.count / 6))
+        var start: String.Index?
+        var i = text.startIndex
+        while i < text.endIndex {
+            let character = text[i]
+            if isWordCharacter(character) {
+                if start == nil { start = i }
+                i = text.index(after: i)
+            } else if let first = start, character == "'" || character == "’" || character == "-" {
+                let next = text.index(after: i)
+                if next < text.endIndex, isWordCharacter(text[next]) {
+                    i = next
+                    continue
+                }
+                result.append(first..<i)
+                start = nil
+                i = next
+            } else if let first = start {
+                result.append(first..<i)
+                start = nil
+                i = text.index(after: i)
+            } else {
+                i = text.index(after: i)
             }
         }
         if let start { result.append(start..<text.endIndex) }
@@ -103,49 +151,6 @@ struct WordText: View {
             cursor = word.upperBound
         }
         return result
-    }
-}
-
-private struct ProseRepresentable: UIViewRepresentable {
-    let label: String
-    let text: String
-    let faint: Bool
-    let selected: Int?
-    let font: CTFont
-    let labelFont: CTFont?
-    let rtl: Bool
-    let dark: Bool
-    let highContrast: Bool
-    let copyActions: [ProseCopyAction]
-    let open: (_ word: String, _ sentenceStart: Bool, _ index: Int) -> Void
-
-    func makeUIView(context: Context) -> ProseTextView {
-        ProseTextView()
-    }
-
-    func updateUIView(_ uiView: ProseTextView, context: Context) {
-        uiView.copyActions = copyActions
-        uiView.update(
-            label: label,
-            text: text,
-            faint: faint,
-            selected: selected,
-            font: font,
-            labelFont: labelFont,
-            rtl: rtl,
-            dark: dark,
-            highContrast: highContrast,
-            open: open
-        )
-    }
-
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: ProseTextView, context: Context) -> CGSize? {
-        if let width = proposal.width {
-            if width <= 0 { return CGSize(width: 0, height: uiView.singleLineHeight) }
-            if !width.isFinite { return uiView.measure(width: 10_000) }
-            return uiView.measure(width: width)
-        }
-        return uiView.measure(width: 10_000)
     }
 }
 
@@ -487,9 +492,8 @@ final class ProseTextView: UIView, UIContentSizeCategoryAdjusting, UIContextMenu
     }
 
     private func resolvedInkColor(faint: Bool) -> CGColor {
-        let traits = ColorTraits.collection(dark: dark, highContrast: highContrast)
-        let color: UIColor = faint ? UIColor(Color.quiet) : .label
-        return color.resolvedColor(with: traits).cgColor
+        let ink = ColorTraits.ink(dark: dark, highContrast: highContrast)
+        return faint ? ink.quiet : ink.primary
     }
 }
 
@@ -503,6 +507,11 @@ func fontsEqual(_ lhs: CTFont?, _ rhs: CTFont?) -> Bool {
 
 @MainActor
 enum ColorTraits {
+    struct Ink {
+        let primary: CGColor
+        let quiet: CGColor
+    }
+
     private static let lightNormal = UITraitCollection {
         $0.userInterfaceStyle = .light
         $0.accessibilityContrast = .normal
@@ -520,12 +529,26 @@ enum ColorTraits {
         $0.accessibilityContrast = .high
     }
 
-    static func collection(dark: Bool, highContrast: Bool) -> UITraitCollection {
+    // Resolve the dynamic system and quiet colors once per trait pair rather
+    // than constructing and resolving them on every draw and relayout.
+    private static let lightNormalInk = resolve(lightNormal)
+    private static let lightHighInk = resolve(lightHigh)
+    private static let darkNormalInk = resolve(darkNormal)
+    private static let darkHighInk = resolve(darkHigh)
+
+    private static func resolve(_ traits: UITraitCollection) -> Ink {
+        Ink(
+            primary: UIColor.label.resolvedColor(with: traits).cgColor,
+            quiet: UIColor(Color.quiet).resolvedColor(with: traits).cgColor
+        )
+    }
+
+    static func ink(dark: Bool, highContrast: Bool) -> Ink {
         switch (dark, highContrast) {
-        case (false, false): lightNormal
-        case (false, true): lightHigh
-        case (true, false): darkNormal
-        case (true, true): darkHigh
+        case (false, false): lightNormalInk
+        case (false, true): lightHighInk
+        case (true, false): darkNormalInk
+        case (true, true): darkHighInk
         }
     }
 }

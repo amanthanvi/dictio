@@ -118,7 +118,7 @@ class InteractionPerformanceTest {
 
     @Test
     fun inlinePreviewChangesPreserveTheParentComposition() {
-        val preview = mutableStateOf<InlineDefinition?>(null)
+        val preview = InlinePreview(mutableStateOf(null))
         val reader = Reader(open = { _, _ -> }, resolve = { _, _ -> null })
         var otherScopeCompositions = 0
 

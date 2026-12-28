@@ -14,39 +14,29 @@ import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.animation.AnimatedContentTransitionScope
-import androidx.compose.animation.ContentTransform
-import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.core.FastOutLinearInEasing
-import androidx.compose.animation.core.LinearOutSlowInEasing
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.calculateEndPadding
-import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -58,6 +48,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -65,50 +56,33 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.runtime.toMutableStateList
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalWindowInfo
-import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.navigation3.runtime.NavEntry
-import androidx.navigation3.scene.Scene
-import androidx.navigation3.ui.NavDisplay
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 
 /** A word that was opened. [stay] keeps a form such as "went" on its own page. */
 data class Route(val word: String, val stay: Boolean = false)
-
-/** The same word can be open twice, so a page is known by its place in the trail too. */
-private data class Place(val depth: Int, val route: Route)
-private object SearchKey
-private object AboutKey
-
-private const val PUSH_TRANSITION_MS = 120
-private const val POP_TRANSITION_MS = 110
-
-// Navigation3 defaults to a 700 ms crossfade for push and pop. Keep the outgoing layer opaque
-// underneath on push and the returning layer immediately opaque underneath on pop so transitions
-// stay crisp without mid-fade washout or blank gaps. Predictive Back keeps Navigation3's default.
-private val PushTransition: AnimatedContentTransitionScope<Scene<Any>>.() -> ContentTransform = {
-    fadeIn(tween(PUSH_TRANSITION_MS, easing = LinearOutSlowInEasing)) togetherWith
-        ExitTransition.KeepUntilTransitionsFinished
-}
-
-private val PopTransition: AnimatedContentTransitionScope<Scene<Any>>.() -> ContentTransform = {
-    EnterTransition.None togetherWith
-        fadeOut(tween(POP_TRANSITION_MS, easing = FastOutLinearInEasing))
-}
 
 val TrailSaver = listSaver<SnapshotStateList<Route>, String>(
     save = { trail -> trail.map { (if (it.stay) "=" else "-") + it.word } },
@@ -134,7 +108,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        Library.flushPendingWrites()
+        library.finishChanges()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -150,14 +124,16 @@ class MainActivity : ComponentActivity() {
  * loses the reader's place.
  */
 @Composable
-private fun Main(onRegisterShortcuts: (((DictioShortcut) -> Boolean)?) -> Unit = {}) {
+internal fun Main(onRegisterShortcuts: (((DictioShortcut) -> Boolean)?) -> Unit = {}) {
     val context = LocalContext.current
     val app = context.dictioApp
-    val library = context.library
     val trail = rememberSaveable(saver = TrailSaver) { mutableStateListOf() }
     val aboutState = rememberSaveable { mutableStateOf(false) }
-    val search = rememberSaveable(saver = Search.Saver) { Search() }
+    val preview = rememberSaveable { mutableStateOf<String?>(null) }
+    val search = rememberSaveable(saver = retain { Search.saver() }) { Search() }
     val keyboard = LocalSoftwareKeyboardController.current
+
+    LaunchedEffect(app) { app.prepareSearch() }
 
     // App-scoped bounded LRU page cache survives Back, New search, and configuration changes
     // without touching Lexicon on frame 1 when launching directly into Search.
@@ -174,23 +150,31 @@ private fun Main(onRegisterShortcuts: (((DictioShortcut) -> Boolean)?) -> Unit =
         derivedStateOf { with(density) { windowInfo.containerSize.width.toDp() >= 720.dp } }
     }
     val isWide = rememberUpdatedState(wide)
-    val currentKeyboard = rememberUpdatedState(keyboard)
+    val focus = LocalFocusManager.current
+    val dismissKeyboard = remember(search, focus, keyboard) {
+        {
+            search.wantsFocus = false
+            search.focused = false
+            focus.clearFocus()
+            keyboard?.hide()
+            Unit
+        }
+    }
+    val dismiss = rememberUpdatedState(dismissKeyboard)
 
     // Picking from the list replaces what is open. A word inside an entry opens on top of it.
-    val select: (String) -> Unit = remember(trail, aboutState) {
+    val select: (String) -> Unit = remember(trail, aboutState, search) {
         { word: String ->
-            if (!isWide.value) currentKeyboard.value?.hide()
+            dismiss.value()
+            search.holdsPreview = false
+            preview.value = null
             val next = Route(word)
             aboutState.value = false
-            when {
-                trail.size == 1 && trail[0] == next -> Unit
-                trail.size == 1 -> {
-                    trail[0] = next
-                }
-                else -> {
-                    trail.clear()
-                    trail += next
-                }
+            if (trail.firstOrNull() != next) {
+                trail.clear()
+                trail += next
+            } else if (trail.size > 1) {
+                trail.removeRange(1, trail.size)
             }
         }
     }
@@ -198,32 +182,41 @@ private fun Main(onRegisterShortcuts: (((DictioShortcut) -> Boolean)?) -> Unit =
         { word: String, stay: Boolean ->
             // A double tap is one tap.
             val next = Route(word, stay)
+            if (trail.isEmpty() && isWide.value) {
+                preview.value?.let { trail += Route(it) }
+            }
             if (trail.lastOrNull() != next) trail += next
         }
     }
     val back = remember(trail) {
         {
             if (!isWide.value || trail.size > 1) trail.removeLastOrNull()
+            if (!isWide.value && trail.isEmpty()) preview.value = null
             Unit
         }
     }
     val openSearch = remember(trail, aboutState, search) {
         {
             aboutState.value = false
-            trail.clear()
+            // A wide window already has a search field beside the reader.
+            // Focusing it must not dismiss the selected passage.
+            if (!isWide.value) {
+                preview.value = null
+                trail.clear()
+            }
             search.query = ""
             search.result = null
             search.wantsFocus = true
         }
     }
-    val openAbout = remember(aboutState) {
+    val openAbout = remember(aboutState, search) {
         {
-            if (!isWide.value) currentKeyboard.value?.hide()
+            dismiss.value()
             aboutState.value = true
         }
     }
     val closeAbout = remember(aboutState) { { aboutState.value = false } }
-    val handleShortcut: (DictioShortcut) -> Boolean = remember(trail, aboutState, search, openSearch, closeAbout, back, pageFor, library) {
+    val handleShortcut: (DictioShortcut) -> Boolean = remember(trail, aboutState, search, openSearch, closeAbout, back, pageFor, app) {
         { shortcut: DictioShortcut ->
             when (shortcut) {
                 DictioShortcut.FOCUS_SEARCH -> {
@@ -231,11 +224,13 @@ private fun Main(onRegisterShortcuts: (((DictioShortcut) -> Boolean)?) -> Unit =
                     true
                 }
                 DictioShortcut.TOGGLE_SAVE -> {
-                    if (aboutState.value || trail.isEmpty()) {
+                    val route = trail.lastOrNull() ?: preview.value?.takeIf { isWide.value }?.let { Route(it) }
+                    if (aboutState.value || route == null || !app.library.ready) {
                         false
                     } else {
-                        val word = pageFor(trail.last())?.word
+                        val word = pageFor(route)?.word
                         if (word != null) {
+                            val library = app.library
                             library.setSaved(word, !library.isSaved(word))
                             true
                         } else {
@@ -263,90 +258,31 @@ private fun Main(onRegisterShortcuts: (((DictioShortcut) -> Boolean)?) -> Unit =
         onRegisterShortcuts(handleShortcut)
         onDispose { onRegisterShortcuts(null) }
     }
-    val rootModifier = Modifier
-        .fillMaxSize()
-        .background(MaterialTheme.colorScheme.background)
-        .onPreviewKeyEvent { keyEvent ->
-            val native = keyEvent.nativeKeyEvent
-            val shortcut = resolveShortcut(
-                keyCode = native.keyCode,
-                ctrl = native.isCtrlPressed,
-                meta = native.isMetaPressed,
-                alt = native.isAltPressed,
-                shift = native.isShiftPressed,
-                isDown = native.action == KeyEvent.ACTION_DOWN,
-                repeatCount = native.repeatCount,
-            )
-            shortcut != null && handleShortcut(shortcut)
-        }
-    val storageIssue = library.storageIssue?.takeIf { it.isNotBlank() }
-
-    if (storageIssue == null) {
-        Box(rootModifier) {
-            MainContent(
-                wide = wide,
-                trail = trail,
-                aboutState = aboutState,
-                search = search,
-                pageFor = pageFor,
-                speaker = speaker,
-                select = select,
-                drillIn = drillIn,
-                back = back,
-                openSearch = openSearch,
-                openAbout = openAbout,
-                closeAbout = closeAbout,
-            )
-        }
-    } else {
-        Column(rootModifier) {
-            val topInsets = WindowInsets.statusBars.union(WindowInsets.displayCutout)
-                .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
-            StorageIssueBanner(
-                message = storageIssue,
-                onDismiss = { library.storageIssue = null },
-                modifier = Modifier
-                    .windowInsetsPadding(topInsets)
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-            )
-            Box(Modifier.weight(1f).consumeWindowInsets(topInsets)) {
-                MainContent(
-                    wide = wide,
-                    trail = trail,
-                    aboutState = aboutState,
-                    search = search,
-                    pageFor = pageFor,
-                    speaker = speaker,
-                    select = select,
-                    drillIn = drillIn,
-                    back = back,
-                    openSearch = openSearch,
-                    openAbout = openAbout,
-                    closeAbout = closeAbout,
+    val background = MaterialTheme.colorScheme.background
+    val rootModifier = remember(background, handleShortcut) {
+        Modifier
+            .fillMaxSize()
+            .background(background)
+            .onPreviewKeyEvent { keyEvent ->
+                val native = keyEvent.nativeKeyEvent
+                val shortcut = resolveShortcut(
+                    keyCode = native.keyCode,
+                    ctrl = native.isCtrlPressed,
+                    meta = native.isMetaPressed,
+                    alt = native.isAltPressed,
+                    shift = native.isShiftPressed,
+                    isDown = native.action == KeyEvent.ACTION_DOWN,
+                    repeatCount = native.repeatCount,
                 )
+                shortcut != null && handleShortcut(shortcut)
             }
-        }
     }
-}
 
-@Composable
-private fun MainContent(
-    wide: Boolean,
-    trail: SnapshotStateList<Route>,
-    aboutState: MutableState<Boolean>,
-    search: Search,
-    pageFor: (Route) -> Page?,
-    speaker: Speaker,
-    select: (String) -> Unit,
-    drillIn: (String, Boolean) -> Unit,
-    back: () -> Unit,
-    openSearch: () -> Unit,
-    openAbout: () -> Unit,
-    closeAbout: () -> Unit,
-) {
-    if (!wide) {
-        NavPane(
-            wide = false,
+    TransferNoticeDialog(app.transfers)
+    StorageIssueHost(app = app, modifier = rootModifier) {
+        MainContent(
+            preview = preview,
+            wide = wide,
             trail = trail,
             aboutState = aboutState,
             search = search,
@@ -358,44 +294,44 @@ private fun MainContent(
             openSearch = openSearch,
             openAbout = openAbout,
             closeAbout = closeAbout,
+            dismissKeyboard = dismissKeyboard,
         )
-    } else {
-        Row {
-            WideSearchPane(search, trail, select, openAbout)
-            VerticalDivider()
-            NavPane(
-                wide = true,
-                trail = trail,
-                aboutState = aboutState,
-                search = search,
-                pageFor = pageFor,
-                speaker = speaker,
-                select = select,
-                drillIn = drillIn,
-                back = back,
-                openSearch = openSearch,
-                openAbout = openAbout,
-                closeAbout = closeAbout,
+    }
+}
+
+/** Keep the reader and its state mounted when a storage warning appears. */
+@Composable
+private fun StorageIssueHost(
+    app: DictioApp,
+    modifier: Modifier,
+    content: @Composable () -> Unit,
+) {
+    val library = app.library
+    val storageIssue = library.storageIssue?.takeIf { it.isNotBlank() }
+    Column(modifier) {
+        val bodyModifier = if (storageIssue != null) {
+            val topInsets = WindowInsets.statusBars.union(WindowInsets.displayCutout)
+                .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+            StorageIssueBanner(
+                message = storageIssue,
+                onDismiss = { library.storageIssue = null },
+                modifier = Modifier
+                    .windowInsetsPadding(topInsets)
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
             )
+            Modifier.weight(1f).consumeWindowInsets(topInsets)
+        } else {
+            Modifier.weight(1f)
+        }
+        Box(bodyModifier.fillMaxWidth()) {
+            content()
         }
     }
 }
 
 @Composable
-private fun WideSearchPane(
-    search: Search,
-    trail: SnapshotStateList<Route>,
-    select: (String) -> Unit,
-    openAbout: () -> Unit,
-) {
-    val selected by remember(trail) { derivedStateOf { trail.firstOrNull()?.word } }
-    Box(Modifier.width(360.dp)) {
-        SearchScreen(search, selected, select, about = openAbout)
-    }
-}
-
-@Composable
-private fun NavPane(
+private fun MainContent(
+    preview: MutableState<String?>,
     wide: Boolean,
     trail: SnapshotStateList<Route>,
     aboutState: MutableState<Boolean>,
@@ -408,56 +344,112 @@ private fun NavPane(
     openSearch: () -> Unit,
     openAbout: () -> Unit,
     closeAbout: () -> Unit,
+    dismissKeyboard: () -> Unit,
 ) {
-    val stack by remember(wide, trail, aboutState) {
-        derivedStateOf {
-            val base: List<Any> = if (wide) emptyList() else listOf(SearchKey)
-            val about = aboutState.value
-            val size = base.size + trail.size + if (about) 1 else 0
-            ArrayList<Any>(size).apply {
-                addAll(base)
-                for (i in trail.indices) add(Place(i, trail[i]))
-                if (about) add(AboutKey)
+    val app = LocalContext.current.dictioApp
+    val about = aboutState.value
+    val holder = rememberSaveableStateHolder()
+    // Back can land on a passive preview while folded. Once the sidebar is
+    // visible, let that same page follow the next query again. Its saveKey
+    // stays the same so neither the passage nor the tray is remounted.
+    if (wide && preview.value != null && trail.singleOrNull()?.word == preview.value) {
+        SideEffect {
+            search.holdsPreview = true
+            trail.clear()
+        }
+    }
+    if (trail.isEmpty() && !about) {
+        if (wide) PreviewSelection(search, app, pageFor, preview)
+        else SideEffect {
+            search.holdsPreview = false
+            preview.value = null
+        }
+    }
+    // Hoist all three list positions above the width split. A saveable
+    // provider cannot transfer a live state across branches in one frame.
+    val positions = rememberSearchPositions(search)
+    // Scaffold disposes the old field before composing its replacement.
+    // Capture focus before that teardown can report a spurious blur.
+    val restoreFocus = remember(wide, search) { search.focused }
+    LaunchedEffect(wide) {
+        if (restoreFocus && !about && (wide || trail.isEmpty())) search.wantsFocus = true
+    }
+    val pages = destinations(wide, trail.toList(), about, preview.value)
+    val selected = if (wide && !about && preview.value == null) trail.singleOrNull()?.word else null
+    Row(Modifier.fillMaxSize()) {
+        if (wide) {
+            Box(Modifier.width(360.dp)) {
+                holder.SaveableStateProvider(SearchDestination.saveKey) {
+                    SearchScreen(
+                        search, selected, select, about = openAbout, inSidebar = true,
+                        positions = positions, preview = preview.value.takeIf { !about && trail.isEmpty() },
+                    )
+                }
+            }
+            VerticalDivider()
+        }
+        val detail = if (wide) {
+            Modifier.imePadding().pointerInput(dismissKeyboard) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        if (search.focused && event.changes.any { it.pressed && !it.previousPressed }) dismissKeyboard()
+                    }
+                }
+            }
+        } else Modifier
+        ReadingStack(
+            pages, holder, onBack = if (about) closeAbout else back,
+            modifier = Modifier.weight(1f).fillMaxHeight().then(detail),
+        ) { destination, current ->
+            when (destination) {
+                is Place -> EntryScreen(
+                    route = destination.route,
+                    pageFor = pageFor,
+                    speaker = speaker,
+                    back = if (wide && destination.depth == 0) null else back,
+                    open = drillIn,
+                    search = if (wide) null else openSearch,
+                    current = current,
+                    recordsVisit = !destination.passive,
+                )
+                TitleDestination -> TitleAndPatterns(search)
+                AboutDestination -> AboutScreen(back = closeAbout)
+                SearchDestination -> SearchScreen(search, null, select, about = openAbout, positions = positions)
             }
         }
     }
-    if (stack.isEmpty()) return
+}
 
-    val onBack = remember(aboutState, back) {
-        { if (aboutState.value) aboutState.value = false else back() }
+/** A passive preview can warm the page cache. Only an explicit visit records history. */
+@Composable
+private fun PreviewSelection(
+    search: Search,
+    app: DictioApp,
+    pageFor: (Route) -> Page?,
+    selection: MutableState<String?>,
+) {
+    if (search.holdsPreview && selection.value != null) return
+    val query = search.query.trim()
+    val word = if (query.isNotEmpty()) {
+        val suggestions = search.result?.takeIf { it.term == query }?.suggestions
+            ?: app.cache.suggestions(query)
+            ?: return // Keep the last preview while a new answer is pending.
+        suggestions.hits.firstOrNull()?.word
+    } else {
+        if (!app.library.ready) return
+        if (search.shelf == Shelf.Saved) app.library.saved.firstOrNull() else app.library.recent.firstOrNull()
     }
-    // Single remembered composable lambda keeps NavEntry.content reference-equal across stack updates.
-    val entryContent: @Composable (Any) -> Unit = { key ->
-        when (key) {
-            is Place -> EntryScreen(
-                key.route,
-                pageFor = pageFor,
-                speaker = speaker,
-                // Beside the list, the first page has nothing to go back to.
-                back = if (wide && key.depth == 0) null else back,
-                open = drillIn,
-                search = if (wide) null else openSearch,
-            )
-            AboutKey -> AboutScreen(back = closeAbout)
-            else -> SearchScreen(search, null, select, about = openAbout)
+    LaunchedEffect(word, query.isNotEmpty()) {
+        if (word == null) {
+            selection.value = null
+        } else if (word != selection.value) {
+            // Coalesce a burst before mounting an article, including the
+            // first letter. The sidebar and explicit selections never wait.
+            if (query.isNotEmpty()) delay(48)
+            selection.value = withContext(Dispatchers.Default) { word.takeIf { pageFor(Route(it)) != null } }
         }
     }
-    val entryProvider = remember(entryContent) {
-        { key: Any ->
-            NavEntry(
-                key = key,
-                contentKey = if (key is Place) key.toString() else key.javaClass.name,
-                content = entryContent,
-            )
-        }
-    }
-    NavDisplay(
-        backStack = stack,
-        onBack = onBack,
-        transitionSpec = PushTransition,
-        popTransitionSpec = PopTransition,
-        entryProvider = entryProvider,
-    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -469,16 +461,17 @@ private fun EntryScreen(
     back: (() -> Unit)?,
     open: (String, Boolean) -> Unit,
     search: (() -> Unit)?,
+    current: Boolean,
+    recordsVisit: Boolean,
 ) {
     val context = LocalContext.current
     val app = context.dictioApp
     val library = context.library
     val page = remember(route, pageFor) { pageFor(route) }
-    val list = rememberLazyListState()
-    val beyondHeading = remember(list) { derivedStateOf { list.firstVisibleItemIndex > 0 } }
+    val article = page?.let { rememberArticleState(it) }
+    val beyondHeading = remember(article) { derivedStateOf { article != null && article.list.firstVisibleItemIndex > 0 } }
     val messages = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-    val layoutDirection = LocalLayoutDirection.current
     val canSpeak = remember(page) { canSpeakEntry(page) }
     val speechRegions = remember(page) { entrySpeechRegions(page) }
     val onSpeechFailure = remember(messages, scope) {
@@ -514,29 +507,36 @@ private fun EntryScreen(
         page?.let { p -> { library.setSaved(p.word, !isSaved.value) } }
     }
 
-    LaunchedEffect(page) { page?.let { library.record(it.word) } }
+    if (page != null) RecordVisit(page.word, library, current && recordsVisit)
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { if (beyondHeading.value && page != null) Text(page.word, maxLines = 1) },
+                title = {
+                    if (beyondHeading.value && page != null) Text(page.word, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                },
                 navigationIcon = { if (back != null) IconButton(back) { Icon(Icons.Back, "Back") } },
                 actions = {
                     if (page == null) return@TopAppBar
                     // The system voice knows one way to say each spelling, which would be wrong half
                     // the time for "lead", "bow", or "read".
-                    if (canSpeak) SpeakButton(page.word, speechRegions, speaker, onSpeechFailure)
+                    if (canSpeak) SpeakButton(page.word, speechRegions, speaker, current, onSpeechFailure)
                     IconButton(onShare!!) { Icon(Icons.Share, "Share") }
-                    SaveButton(isSaved = isSavedProvider, onClick = onToggleSaved!!)
+                    if (search == null && article != null) {
+                        SaveButton(library.ready, isSavedProvider, onToggleSaved!!)
+                        SectionMenu(article)
+                    }
                 },
             )
         },
-        floatingActionButton = {
-            if (search != null) FloatingActionButton(search) { Icon(Icons.Search, "New search") }
+        bottomBar = {
+            if (search != null && article != null) {
+                ReadingBar(article, search) { SaveButton(library.ready, isSavedProvider, onToggleSaved!!) }
+            }
         },
         snackbarHost = { SnackbarHost(messages) },
     ) { inner ->
-        if (page == null) {
+        if (page == null || article == null) {
             Text("“${route.word}” is not in this edition", Modifier.padding(inner).padding(20.dp))
             return@Scaffold
         }
@@ -557,24 +557,26 @@ private fun EntryScreen(
                 onCopied = onCopied,
             )
         }
-        EntryPage(page, isSaved = isSavedProvider, reader = reader, padding = inner.plusBottom(96, layoutDirection), list = list)
+        EntryPage(page, isSaved = isSavedProvider, reader = reader, padding = inner, article = article, menuInHeader = false)
     }
 }
 
-/** Room below the last line, so that a floating button never covers it. */
-private fun PaddingValues.plusBottom(extra: Int, layoutDirection: LayoutDirection) = PaddingValues(
-    calculateStartPadding(layoutDirection), calculateTopPadding(),
-    calculateEndPadding(layoutDirection), calculateBottomPadding() + extra.dp,
-)
-
 @Composable
-internal fun SaveButton(isSaved: () -> Boolean, onClick: () -> Unit) {
+internal fun SaveButton(ready: Boolean, isSaved: () -> Boolean, onClick: () -> Unit, word: String? = null) {
     val saved = isSaved()
-    IconButton(onClick) {
-        Icon(
-            Icons.Highlight, if (saved) "Remove highlight" else "Highlight and save",
-            tint = if (saved) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+    val label = when {
+        word == null -> if (saved) "Remove highlight" else "Highlight and save"
+        saved -> "Remove highlight from $word"
+        else -> "Highlight and save $word"
+    }
+    val colors = MaterialTheme.colorScheme
+    IconToggleButton(
+        checked = saved, onCheckedChange = { onClick() }, enabled = ready,
+        colors = IconButtonDefaults.iconToggleButtonColors(
+            contentColor = colors.onSurface, checkedContainerColor = colors.onSurface, checkedContentColor = colors.surface,
+        ),
+    ) {
+        Icon(Icons.Highlight, label)
     }
 }
 
@@ -597,6 +599,7 @@ private class Speaker(context: Context) {
     // Only the worker looper touches the engine, voices, and utterance state.
     private var engine: TextToSpeech? = null
     private var offlineVoices: List<Pair<Voice, VoiceCandidate>> = emptyList()
+    private var offlineVoiceCandidates: List<VoiceCandidate> = emptyList()
     private var defaultVoice: Voice? = null
     private var currentVoiceName: String? = null
     private var preferredLocales: List<Locale> = emptyList()
@@ -690,9 +693,11 @@ private class Speaker(context: Context) {
         // Only show the button once the engine accepts an installed, offline voice.
         if (runCatching { speech.setVoice(voice) }.getOrNull() == TextToSpeech.SUCCESS) {
             preferredLocales = locales
-            offlineVoices = pairs.filter { (_, c) ->
+            val filtered = pairs.filter { (_, c) ->
                 c.language.equals("en", ignoreCase = true) && c.offline && c.installed
             }
+            offlineVoices = filtered
+            offlineVoiceCandidates = filtered.map { it.second }
             defaultVoice = voice
             currentVoiceName = voice.name
             main.post { if (!closed) available = true }
@@ -730,7 +735,7 @@ private class Speaker(context: Context) {
                 }
                 return@post
             }
-            val desired = selectOfflineVoice(offlineVoices.map { it.second }, preferredLocales, entryRegions)
+            val desired = selectOfflineVoice(offlineVoiceCandidates, preferredLocales, entryRegions)
             val targetVoice = desired?.let { pick -> offlineVoices.firstOrNull { it.second === pick }?.first } ?: defaultVoice
             if (targetVoice != null && targetVoice.name != currentVoiceName) {
                 val switched = runCatching { speech.setVoice(targetVoice) }
@@ -788,6 +793,7 @@ private class Speaker(context: Context) {
             } finally {
                 engine = null
                 offlineVoices = emptyList()
+                offlineVoiceCandidates = emptyList()
                 defaultVoice = null
                 currentVoiceName = null
                 handler.looper.quitSafely()
@@ -798,10 +804,16 @@ private class Speaker(context: Context) {
 
 /** Says the word with the phone's own speech engine. Hidden if there is no English voice offline. */
 @Composable
-private fun SpeakButton(word: String, entryRegions: Set<String>, speaker: Speaker, onFailure: () -> Unit) {
+private fun SpeakButton(
+    word: String,
+    entryRegions: Set<String>,
+    speaker: Speaker,
+    active: Boolean,
+    onFailure: () -> Unit,
+) {
     val spoke = remember(word) { booleanArrayOf(false) }
     val currentFailure = rememberUpdatedState(onFailure)
-    LaunchedEffect(speaker) { speaker.warmUp() }
+    LaunchedEffect(speaker, active) { if (active) speaker.warmUp() }
     DisposableEffect(word, speaker) {
         onDispose { if (spoke[0]) speaker.stop() }
     }

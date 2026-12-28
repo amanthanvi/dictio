@@ -18,7 +18,53 @@ struct RecentSnapshot: Codable, Equatable, Sendable {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         words = try container.decode([String].self, forKey: .words)
-        paused = try container.decodeIfPresent(Bool.self, forKey: .paused) ?? false
+        // Only the original, one-key format may omit this preference.
+        if container.contains(.paused) {
+            guard try !container.decodeNil(forKey: .paused) else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .paused, in: container, debugDescription: "Missing history preference"
+                )
+            }
+            paused = try container.decode(Bool.self, forKey: .paused)
+        }
+    }
+
+    private struct Stored: Decodable {
+        let value: RecentSnapshot
+        let keyCount: Int
+
+        init(from decoder: Decoder) throws {
+            value = try RecentSnapshot(from: decoder)
+            keyCount = try decoder.container(keyedBy: CodingKeys.self).contains(.paused) ? 2 : 1
+        }
+    }
+
+    /// Foundation accepts trailing commas and ignores duplicate and unknown
+    /// keys. Never interpret a damaged privacy preference as permission to
+    /// record. Count only separators outside strings in this flat object.
+    static func decodeFile(_ data: Data) -> RecentSnapshot? {
+        guard let decoded = try? JSONDecoder().decode(Stored.self, from: data) else { return nil }
+        var fields = 0
+        var quoted = false
+        var escaped = false
+        var comma = false
+        for byte in data {
+            if quoted {
+                if escaped { escaped = false }
+                else if byte == 92 { escaped = true }
+                else if byte == 34 { quoted = false }
+            } else {
+                switch byte {
+                case 9, 10, 13, 32: continue
+                case 34: quoted = true
+                case 58: fields += 1
+                case 93, 125: if comma { return nil }
+                default: break
+                }
+                comma = byte == 44
+            }
+        }
+        return fields == decoded.keyCount ? decoded.value : nil
     }
 
     mutating func visit(_ word: String, limit: Int) {
@@ -67,13 +113,13 @@ enum RecentMutationResult: Sendable {
     case updated(RecentSnapshot, stamp: FileStamp?)
     case unchanged(RecentSnapshot, stamp: FileStamp?)
     case paused(RecentSnapshot, stamp: FileStamp?)
-    case failed(message: String)
+    case failed(message: String, lastGood: RecentSnapshot?)
 }
 
 enum ImportCommitResult: Sendable {
     case committed(words: [String], data: Data, stamp: FileStamp?, report: SavedImportReport)
     case unchanged(words: [String], data: Data?, stamp: FileStamp?, report: SavedImportReport)
-    case failed(message: String)
+    case failed(message: String, lastGood: [String]?)
 }
 
 /// Durable, cross-process serialized storage for `saved.json` and `recent.json`.
@@ -133,29 +179,14 @@ struct LibraryStore: Sendable {
 
     func fileStamp(at file: URL) -> FileStamp? {
         var info = stat()
-        guard file.path.withCString({ stat($0, &info) }) == 0 else { return nil }
+        guard file.path.withCString({ lstat($0, &info) }) == 0, (info.st_mode & S_IFMT) == S_IFREG else { return nil }
         return FileStamp(info)
     }
 
-    /// Copies legacy files into the shared container when the target file is strictly absent.
-    /// Existing target files (including corrupt ones) and legacy source files are never overwritten or deleted.
-    func migrateIfNeeded(
-        from legacyFolder: URL,
-        to folder: URL,
-        recentLimit: Int
-    ) -> (savedIssue: String?, recentIssue: String?) {
-        let savedSource = legacyFolder.appendingPathComponent("saved.json")
-        let savedTarget = folder.appendingPathComponent("saved.json")
-        let recentSource = legacyFolder.appendingPathComponent("recent.json")
-        let recentTarget = folder.appendingPathComponent("recent.json")
-
-        let savedIssue = migrateSaved(from: savedSource, to: savedTarget)
-        let recentIssue = migrateRecent(from: recentSource, to: recentTarget, limit: recentLimit)
-        return (savedIssue, recentIssue)
-    }
-
-    private func migrateSaved(from source: URL, to target: URL) -> String? {
-        guard fileExistsQuick(source) else { return nil }
+    /// Copy legacy files only if the corresponding destination is absent.
+    /// Each migration runs on its own file's queue before the first read.
+    func migrateSaved(from source: URL, to target: URL) -> String? {
+        guard !mayExist(target), mayExist(source) else { return nil }
         return withFileLock(for: target, readOnly: false) {
             switch readSavedUnlocked(from: target) {
             case .absent:
@@ -181,8 +212,8 @@ struct LibraryStore: Sendable {
         } ?? "Could not lock saved words for migration."
     }
 
-    private func migrateRecent(from source: URL, to target: URL, limit: Int) -> String? {
-        guard fileExistsQuick(source) else { return nil }
+    func migrateRecent(from source: URL, to target: URL, limit: Int) -> String? {
+        guard !mayExist(target), mayExist(source) else { return nil }
         return withFileLock(for: target, readOnly: false) {
             switch readRecentUnlocked(from: target) {
             case .absent:
@@ -211,22 +242,27 @@ struct LibraryStore: Sendable {
         } ?? "Could not lock recent words for migration."
     }
 
-    func loadSaved(from file: URL) -> FileReadResult<[String]> {
+    /// A matching stamp is only conclusive under the same lock used for
+    /// replacement. Capture the bytes and stamp together, then let a waiting
+    /// writer proceed while we decode and deduplicate our private copy.
+    func loadSaved(from file: URL, unlessUnchanged stamp: FileStamp? = nil) -> FileReadResult<[String]>? {
         let outcome = withFileLockResult(for: file, readOnly: true, context: "Could not load saved words") {
-            readSavedUnlocked(from: file)
+            () -> RawRead? in
+            if let stamp, fileStamp(at: file) == stamp { return nil }
+            return savedBytes(from: file)
         }
         switch outcome {
-        case .success(let value): return value
+        case .success(let raw): return raw.map(decodeSaved)
         case .failure(let message): return .failed(message)
         }
     }
 
     func loadRecent(from file: URL) -> FileReadResult<RecentSnapshot> {
         let outcome = withFileLockResult(for: file, readOnly: true, context: "Could not load recent words") {
-            readRecentUnlocked(from: file)
+            recentBytes(from: file)
         }
         switch outcome {
-        case .success(let value): return value
+        case .success(let raw): return decodeRecent(raw)
         case .failure(let message): return .failed(message)
         }
     }
@@ -250,7 +286,7 @@ struct LibraryStore: Sendable {
             }
 
             var updated = currentWords
-            guard transform(&updated) else {
+            guard transform(&updated), updated != currentWords else {
                 return .unchanged(words: currentWords, data: currentData, stamp: currentStamp)
             }
             do {
@@ -258,7 +294,7 @@ struct LibraryStore: Sendable {
                 let newStamp = try writeAtomically(bytes, to: file, excludeFromBackup: false)
                 return .updated(words: updated, data: bytes, stamp: newStamp)
             } catch let error as StoreWriteError {
-                return .failed(message: error.message, lastGood: currentWords)
+                return .failed(message: error.message, lastGood: error.replaced ? updated : currentWords)
             } catch {
                 return .failed(message: LibraryDiagnostics.message(for: error, context: "Could not save words"), lastGood: currentWords)
             }
@@ -289,7 +325,7 @@ struct LibraryStore: Sendable {
                 currentData = data
                 currentStamp = stamp
             case .corrupted(let msg), .failed(let msg):
-                return .failed(message: msg)
+                return .failed(message: msg, lastGood: nil)
             }
 
             let plan = LibraryFormat.planImport(parsed: parsed, existing: currentWords)
@@ -317,15 +353,27 @@ struct LibraryStore: Sendable {
                 let newStamp = try writeAtomically(bytes, to: file, excludeFromBackup: false)
                 return .committed(words: updated, data: bytes, stamp: newStamp, report: report)
             } catch let error as StoreWriteError {
-                return .failed(message: error.message)
+                return .failed(message: error.message, lastGood: error.replaced ? updated : currentWords)
             } catch {
-                return .failed(message: LibraryDiagnostics.message(for: error, context: "Could not import saved words"))
+                return .failed(message: LibraryDiagnostics.message(for: error, context: "Could not import saved words"), lastGood: currentWords)
             }
         }
         switch outcome {
         case .success(let value): return value
-        case .failure(let message): return .failed(message: message)
+        case .failure(let message): return .failed(message: message, lastGood: nil)
         }
+    }
+
+    func clearLegacyHistory(in folder: URL) -> String? {
+        let file = folder.appendingPathComponent("recent.json")
+        guard mayExist(file) else { return nil }
+        let result = mutateRecent(in: file) { snapshot, _ in
+            guard !snapshot.words.isEmpty else { return false }
+            snapshot.words.removeAll()
+            return true
+        }
+        if case .failed = result { return "Could not clear the older copy of Recent words." }
+        return nil
     }
 
     func recordVisits(_ visits: [String], in file: URL, limit: Int) -> RecentMutationResult {
@@ -333,7 +381,7 @@ struct LibraryStore: Sendable {
             switch loadRecent(from: file) {
             case .absent: return .unchanged(RecentSnapshot(), stamp: nil)
             case .loaded(let snapshot, _, let stamp): return .unchanged(snapshot, stamp: stamp)
-            case .corrupted(let msg), .failed(let msg): return .failed(message: msg)
+            case .corrupted(let msg), .failed(let msg): return .failed(message: msg, lastGood: nil)
             }
         }
         return mutateRecent(in: file) { snapshot, _ in
@@ -364,7 +412,7 @@ struct LibraryStore: Sendable {
                 current = snapshot
                 currentStamp = stamp
             case .corrupted(let msg), .failed(let msg):
-                return .failed(message: msg)
+                return .failed(message: msg, lastGood: nil)
             }
 
             let wasPaused = current.paused
@@ -382,21 +430,29 @@ struct LibraryStore: Sendable {
                 let newStamp = try writeAtomically(bytes, to: file, excludeFromBackup: true)
                 return .updated(updated, stamp: newStamp)
             } catch let error as StoreWriteError {
-                return .failed(message: error.message)
+                return .failed(message: error.message, lastGood: error.replaced ? updated : current)
             } catch {
-                return .failed(message: LibraryDiagnostics.message(for: error, context: "Could not update recent words"))
+                return .failed(message: LibraryDiagnostics.message(for: error, context: "Could not update recent words"), lastGood: current)
             }
         }
         switch outcome {
         case .success(let value): return value
-        case .failure(let message): return .failed(message: message)
+        case .failure(let message): return .failed(message: message, lastGood: nil)
         }
     }
 
     // MARK: - Low-level reading
 
+    private func savedBytes(from file: URL) -> RawRead {
+        readBytes(from: file, maxBytes: Self.maxSavedFileBytes, context: "Could not read saved words")
+    }
+
     private func readSavedUnlocked(from file: URL) -> FileReadResult<[String]> {
-        switch readBytes(from: file, maxBytes: Self.maxSavedFileBytes, context: "Could not read saved words") {
+        decodeSaved(savedBytes(from: file))
+    }
+
+    private func decodeSaved(_ raw: RawRead) -> FileReadResult<[String]> {
+        switch raw {
         case .absent:
             return .absent
         case .failed(let message):
@@ -405,7 +461,11 @@ struct LibraryStore: Sendable {
             guard !data.isEmpty else {
                 return .corrupted("Saved words file is empty or damaged. Existing file was preserved.")
             }
-            guard let decoded = try? JSONDecoder().decode([String].self, from: data) else {
+            // JSONDecoder accepts a trailing comma. Our writer never emits
+            // one, so preserve a possibly interrupted array for recovery.
+            let tail = data.reversed().lazy.filter { $0 != 32 && $0 != 9 && $0 != 10 && $0 != 13 }
+            guard tail.dropFirst().first != 44,
+                  let decoded = try? JSONDecoder().decode([String].self, from: data) else {
                 return .corrupted("Saved words file could not be read. Existing file was preserved.")
             }
             let normalized = deduplicatePreservingOrder(decoded)
@@ -413,8 +473,16 @@ struct LibraryStore: Sendable {
         }
     }
 
+    private func recentBytes(from file: URL) -> RawRead {
+        readBytes(from: file, maxBytes: Self.maxRecentFileBytes, context: "Could not read recent words")
+    }
+
     private func readRecentUnlocked(from file: URL) -> FileReadResult<RecentSnapshot> {
-        switch readBytes(from: file, maxBytes: Self.maxRecentFileBytes, context: "Could not read recent words") {
+        decodeRecent(recentBytes(from: file))
+    }
+
+    private func decodeRecent(_ raw: RawRead) -> FileReadResult<RecentSnapshot> {
+        switch raw {
         case .absent:
             return .absent
         case .failed(let message):
@@ -423,7 +491,7 @@ struct LibraryStore: Sendable {
             guard !data.isEmpty else {
                 return .corrupted("Recent words file is empty or damaged. Existing file was preserved.")
             }
-            guard let decoded = try? JSONDecoder().decode(RecentSnapshot.self, from: data) else {
+            guard let decoded = RecentSnapshot.decodeFile(data) else {
                 return .corrupted("Recent words file could not be read. Existing file was preserved.")
             }
             var snapshot = decoded
@@ -461,7 +529,7 @@ struct LibraryStore: Sendable {
             if code == ENOENT { return .absent }
             return .failed(LibraryDiagnostics.posixMessage(code, context: context))
         }
-        let fd = file.path.withCString { Darwin.open($0, O_RDONLY | O_CLOEXEC) }
+        let fd = file.path.withCString { Darwin.open($0, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC) }
         guard fd >= 0 else {
             let code = errno
             if code == ENOENT { return .absent }
@@ -510,6 +578,7 @@ struct LibraryStore: Sendable {
 
     private struct StoreWriteError: Error {
         let message: String
+        var replaced = false
     }
 
     private func writeAtomically(_ bytes: Data, to target: URL, excludeFromBackup: Bool) throws -> FileStamp? {
@@ -581,11 +650,18 @@ struct LibraryStore: Sendable {
 
         let stamp = fileStamp(at: target)
 
-        if let code = hooks.afterRenameBeforeDirSync?(target) {
-            throw StoreWriteError(message: LibraryDiagnostics.posixMessage(code, context: context))
+        // After rename the new contents are visible even if syncing the
+        // directory fails. Report the durability failure without rolling
+        // the UI back to data no longer on disk.
+        do {
+            if let code = hooks.afterRenameBeforeDirSync?(target) {
+                throw StoreWriteError(message: LibraryDiagnostics.posixMessage(code, context: context))
+            }
+            try syncDirectory(directory, context: context)
+        } catch var error as StoreWriteError {
+            error.replaced = true
+            throw error
         }
-
-        try syncDirectory(directory, context: context)
         return stamp
     }
 
@@ -645,16 +721,16 @@ struct LibraryStore: Sendable {
     ) -> LockOutcome<T> {
         let lockURL = Self.lockFile(for: file)
         var fd = lockURL.path.withCString {
-            Darwin.open($0, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+            Darwin.open($0, O_CREAT | O_RDWR | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC, 0o600)
         }
-        var sharedLock = false
+        var writable = true
 
         if fd < 0 {
             let openErr = errno
             if readOnly && (openErr == EACCES || openErr == EPERM || openErr == EROFS) {
-                fd = lockURL.path.withCString { Darwin.open($0, O_RDONLY | O_CLOEXEC) }
+                fd = lockURL.path.withCString { Darwin.open($0, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC) }
                 if fd >= 0 {
-                    sharedLock = true
+                    writable = false
                 } else if errno == ENOENT {
                     // Read-only directory without a lock file yet: safe to read directly.
                     return .success(body())
@@ -670,13 +746,16 @@ struct LibraryStore: Sendable {
             _ = Darwin.close(fd)
         }
 
-        // Only configure newly created/writable lock files; skip on shared read-only open.
-        if !sharedLock {
+        var info = stat()
+        guard Darwin.fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
+            return .failure("\(context): invalid lock file.")
+        }
+        if writable {
             applyFileProtection(at: lockURL.path)
             _ = setExcludedFromBackup(true, on: lockURL)
         }
 
-        let lockOp = sharedLock ? LOCK_SH : LOCK_EX
+        let lockOp = readOnly ? LOCK_SH : LOCK_EX
         while flock(fd, lockOp) != 0 {
             if errno != EINTR {
                 return .failure(LibraryDiagnostics.posixMessage(errno, context: context))
@@ -687,8 +766,9 @@ struct LibraryStore: Sendable {
 
     // MARK: - Metadata helpers
 
-    private func fileExistsQuick(_ url: URL) -> Bool {
-        url.path.withCString { Darwin.access($0, F_OK) == 0 }
+    private func mayExist(_ url: URL) -> Bool {
+        var info = stat()
+        return url.path.withCString { Darwin.lstat($0, &info) == 0 || errno != ENOENT }
     }
 
     private func setExcludedFromBackup(_ excluded: Bool, on url: URL) -> Bool {

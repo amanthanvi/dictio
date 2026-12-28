@@ -1,5 +1,6 @@
 import CoreText
 import Foundation
+import SwiftUI
 import Testing
 import UIKit
 @testable import Dictio
@@ -79,6 +80,50 @@ struct WordInteractionTests {
         #expect(opened[0].2 == 1)
     }
 
+    @Test func aMountedExampleTracksTextSizeDirectionAndItsOwnCopyActions() throws {
+        let preview = PreviewStore()
+        let id = ProseID(sense: 2, example: 0)
+        let slot = preview.slot(for: id)
+        func example(_ gloss: String, size: DynamicTypeSize = .large, rtl: Bool = false) -> some View {
+            DefinitionText(
+                id: id, label: "", text: "All was still.", example: true,
+                copyActions: [ProseCopyAction(title: "Copy meaning", text: gloss, announcement: "Copied")],
+                slot: slot, preview: preview, onTap: { _, _, _, _ in }, onOpen: { _ in }
+            )
+            .equatable()
+            .environment(\.dynamicTypeSize, size)
+            .environment(\.layoutDirection, rtl ? .rightToLeft : .leftToRight)
+        }
+        func prose(in view: UIView) -> ProseTextView? {
+            if let text = view as? ProseTextView { return text }
+            for child in view.subviews {
+                if let text = prose(in: child) { return text }
+            }
+            return nil
+        }
+
+        let host = UIHostingController(rootView: example("Quiet."))
+        let window = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.keyWindow)
+        host.view.frame = CGRect(x: 0, y: 0, width: 320, height: 480)
+        window.addSubview(host.view)
+        defer { host.view.removeFromSuperview() }
+        host.view.layoutIfNeeded()
+        let text = try #require(prose(in: host.view))
+        let height = text.singleLineHeight
+        #expect(height > 0)
+        #expect(text.copyActions.first?.text == "Quiet.")
+        #expect(text.currentLayout?.isAllLeftAligned == true)
+
+        host.rootView = example("Motionless.")
+        host.view.layoutIfNeeded()
+        #expect(text.copyActions.first?.text == "Motionless.")
+        host.rootView = example("Motionless.", size: .accessibility3, rtl: true)
+        host.view.layoutIfNeeded()
+        #expect(prose(in: host.view) === text)
+        #expect(text.singleLineHeight > height)
+        #expect(text.currentLayout?.isAllLeftAligned == false)
+    }
+
     @Test func selectionUnderlineCausesZeroTextReflow() throws {
         let text = "To move swiftly on foot so that both feet leave the ground during each stride."
         let font = Self.bodyFont()
@@ -108,6 +153,37 @@ struct WordInteractionTests {
                 #expect(view.underlineRects.isEmpty)
             }
         }
+    }
+
+    @Test func repeatedHitTestingReusesLayoutAndTokensLazily() throws {
+        let text = "Calm, peaceful, unruffled demeanor in difficult circumstances."
+        let view = makeProseView(label: "literary", text: text, width: 170)
+        let generation = view.layoutGeneration
+        let layout = try #require(view.currentLayout)
+        let words = WordText.words(in: text)
+        let utf16 = WordText.utf16Ranges(for: words, in: text)
+        let lead = "literary".utf16.count + 2
+
+        #expect(!view.hasTokenizedWords)
+        let firstRange = try #require(utf16.first)
+        let firstLine = try #require(layout.lines.first)
+        let firstSeg = try #require(
+            ProseLayout.segments(for: (firstRange.lowerBound + lead)..<(firstRange.upperBound + lead), in: firstLine).first
+        )
+        let firstPoint = CGPoint(x: (firstSeg.minX + firstSeg.maxX) * 0.5, y: (firstLine.top + firstLine.bottom) * 0.5)
+        #expect(view.hitWord(at: firstPoint) == 0)
+        #expect(view.hasTokenizedWords)
+        #expect(view.layoutGeneration == generation)
+
+        let lastRange = try #require(utf16.last)
+        let lastLine = try #require(layout.lines.last)
+        let lastSeg = try #require(
+            ProseLayout.segments(for: (lastRange.lowerBound + lead)..<(lastRange.upperBound + lead), in: lastLine).first
+        )
+        let lastPoint = CGPoint(x: (lastSeg.minX + lastSeg.maxX) * 0.5, y: (lastLine.top + lastLine.bottom) * 0.5)
+        #expect(view.hitWord(at: lastPoint) == utf16.count - 1)
+        #expect(view.hitWord(at: CGPoint(x: -100, y: -100)) == nil)
+        #expect(view.layoutGeneration == generation)
     }
 
     @Test func distinctWordOffsetsForRepeatedWords() throws {
@@ -234,6 +310,24 @@ struct WordInteractionTests {
         #expect(related.tapRecognizer.cancelsTouchesInView == false)
         #expect(related.tapRecognizer.delaysTouchesBegan == false)
         #expect(related.tapRecognizer.delaysTouchesEnded == false)
+    }
+
+    @Test func relatedPhraseSeparatorsNeverStrandAtLineBreaks() throws {
+        let items = RelatedChipLayout.measureItems(
+            title: "Similar", words: ["at ease", "at peace", "calm"], hiddenCount: 3,
+            titleFont: Self.subheadlineFont(), wordFont: Self.subheadlineFont(semibold: true)
+        )
+        for rtl in [false, true] {
+            let line = RelatedChipLayout.layout(items: items, width: 600, rtl: rtl)
+            #expect(line.chips.indices.filter { line.separator(before: $0) != nil } == [2, 3])
+            let dot = try #require(line.separator(before: 2))
+            #expect(!line.chips.contains { $0.rect.contains(dot) })
+            let short = RelatedChipLayout.layout(items: items, width: line.size.width - 4, rtl: rtl)
+            #expect(short.chips[3].rect.minY == short.chips[4].rect.minY)
+            #expect(short.chips[2].rect.minY < short.chips[3].rect.minY)
+            let wrapped = RelatedChipLayout.layout(items: items, width: 58, rtl: rtl)
+            #expect(wrapped.chips.indices.allSatisfy { wrapped.separator(before: $0) == nil })
+        }
     }
 
     @Test func relatedWordsLayoutRtlWrappingHitTargetsAndLazyAccessibility() throws {

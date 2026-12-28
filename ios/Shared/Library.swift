@@ -1,344 +1,290 @@
 import Foundation
 import Observation
-import Synchronization
 
-/// Saved and recent words, newest first, kept in two JSON files that the app
-/// and its action extension share safely across processes.
+/// Newest first. The app and the action extension share these files and
+/// re-read the current contents under lock before every mutation.
 @MainActor @Observable
 final class Library {
     nonisolated static let recentLimit = 200
-    // A visit must finish before a later reload or Clear can read the file.
-    private static let history = DispatchQueue(label: "Dictio.history", qos: .userInitiated)
-    nonisolated private static let savedQueue = DispatchQueue(label: "Dictio.saved", qos: .userInitiated)
-    nonisolated private static let pending = Mutex<[String: [String]]>([:])
-    nonisolated private static let recentOutcomes = Mutex<[String: String?]>([:])
-    nonisolated private static let savedState = Mutex<[String: SavedQueueState]>([:])
-
-    private struct SavedQueueState: Sendable {
-        var generation: UInt64 = 0
-        var inFlight = 0
-        var outcome: (generation: UInt64, result: SavedMutationResult)?
-    }
+    private static let history = LibraryQueue<String>("Dictio.history")
+    private static let saves = LibraryQueue<SavedChange>("Dictio.saved")
 
     private(set) var saved: [String] = []
-    @ObservationIgnored private var savedData: Data?
-    @ObservationIgnored private var savedStamp: FileStamp?
-    @ObservationIgnored private var savedBlocked = false
     private var highlights: Set<String> = []
-
     private(set) var recent: [String] = []
     private(set) var recordsRecent = true
-    @ObservationIgnored private var recentBlocked = false
+    private(set) var savedReady = false
+    private(set) var recentReady = false
 
-    /// Set when reading, migrating, or saving library files fails or detects damage.
-    /// Assigning `nil` clears the visible message without allowing corrupt files to be overwritten.
+    /// Dismissing an alert does not authorize overwriting a damaged file.
     var storageIssue: String? {
         didSet {
             if storageIssue == nil {
-                savedIssue = nil
-                recentIssue = nil
-            }
-        }
-    }
-    @ObservationIgnored private var savedIssue: String?
-    @ObservationIgnored private var recentIssue: String?
-
-    @ObservationIgnored private let savedFile: URL
-    @ObservationIgnored private let savedKey: String
-    @ObservationIgnored private let recentFile: URL
-    @ObservationIgnored private let recentKey: String
-    @ObservationIgnored private let store: LibraryStore
-
-    init(folder: URL? = nil) {
-        let files = FileManager.default
-        let usesDefaultFolder = folder == nil
-        let resolvedFolder = folder
-            ?? files.containerURL(forSecurityApplicationGroupIdentifier: "group.com.amanthanvi.dictio")
-            ?? .applicationSupportDirectory
-        let store = LibraryStore()
-        self.store = store
-        let dirIssue = store.ensureDirectory(at: resolvedFolder)
-        savedFile = resolvedFolder.appendingPathComponent("saved.json")
-        savedKey = savedFile.resolvingSymlinksInPath().standardizedFileURL.path
-        recentFile = resolvedFolder.appendingPathComponent("recent.json")
-        recentKey = recentFile.resolvingSymlinksInPath().standardizedFileURL.path
-
-        var migrationSavedIssue: String?
-        var migrationRecentIssue: String?
-        if usesDefaultFolder, Bundle.main.bundleURL.pathExtension != "appex" {
-            let legacy = URL.applicationSupportDirectory
-            if legacy.resolvingSymlinksInPath().standardizedFileURL.path
-                != resolvedFolder.resolvingSymlinksInPath().standardizedFileURL.path
-            {
-                let migrated = store.migrateIfNeeded(from: legacy, to: resolvedFolder, recentLimit: Self.recentLimit)
-                migrationSavedIssue = migrated.savedIssue
-                migrationRecentIssue = migrated.recentIssue
-            }
-        }
-
-        if let dirIssue {
-            savedBlocked = true
-            recentBlocked = true
-            savedIssue = dirIssue
-            publishStorageIssue()
-        } else {
-            reload()
-            if let migrationSavedIssue {
-                savedIssue = migrationSavedIssue
-                publishStorageIssue()
-            }
-            if let migrationRecentIssue {
-                recentIssue = migrationRecentIssue
-                publishStorageIssue()
+                savedState.acknowledge()
+                recentState.acknowledge()
             }
         }
     }
 
-    internal init(folder: URL, legacyFolder: URL?, store: LibraryStore) {
+    private let savedState = LibraryFile<SavedSnapshot>()
+    private let recentState = LibraryFile<RecentSnapshot>()
+    private let savedFile: URL
+    private let recentFile: URL
+    private let store: LibraryStore
+    private let legacyFolder: URL?
+    private let background: Bool
+    @ObservationIgnored private var checkingRecent = false
+
+    convenience init(folder: URL? = nil, loadInBackground: Bool = false) {
+        let group = folder ?? FileManager.default.containerURL(
+            forSecurityApplicationGroupIdentifier: "group.com.amanthanvi.dictio"
+        ) ?? .applicationSupportDirectory
+        let migrate = folder == nil && Bundle.main.bundleURL.pathExtension != "appex"
+        self.init(
+            folder: group,
+            legacyFolder: migrate ? .applicationSupportDirectory : nil,
+            store: LibraryStore(),
+            loadInBackground: loadInBackground
+        )
+    }
+
+    init(folder: URL, legacyFolder: URL?, store: LibraryStore, loadInBackground: Bool = false) {
         self.store = store
-        let dirIssue = store.ensureDirectory(at: folder)
+        self.legacyFolder = legacyFolder
+        background = loadInBackground
         savedFile = folder.appendingPathComponent("saved.json")
-        savedKey = savedFile.resolvingSymlinksInPath().standardizedFileURL.path
         recentFile = folder.appendingPathComponent("recent.json")
-        recentKey = recentFile.resolvingSymlinksInPath().standardizedFileURL.path
-
-        var migrationSavedIssue: String?
-        var migrationRecentIssue: String?
-        if let legacyFolder,
-           legacyFolder.resolvingSymlinksInPath().standardizedFileURL.path
-            != folder.resolvingSymlinksInPath().standardizedFileURL.path
-        {
-            let migrated = store.migrateIfNeeded(from: legacyFolder, to: folder, recentLimit: Self.recentLimit)
-            migrationSavedIssue = migrated.savedIssue
-            migrationRecentIssue = migrated.recentIssue
-        }
-
-        if let dirIssue {
-            savedBlocked = true
-            recentBlocked = true
-            savedIssue = dirIssue
-            publishStorageIssue()
-        } else {
-            reload()
-            if let migrationSavedIssue {
-                savedIssue = migrationSavedIssue
-                publishStorageIssue()
-            }
-            if let migrationRecentIssue {
-                recentIssue = migrationRecentIssue
-                publishStorageIssue()
-            }
-        }
+        load()
+        if !background { finishVisits() }
     }
 
-    /// Picks up changes made by the other process.
+    /// Both streams queue reads behind earlier writes. Later edits queue
+    /// behind the reads even if the other process is still holding a lock.
+    func reloadInBackground() { load() }
+
     func reload() {
-        reloadSaved()
-        reloadRecent()
+        load()
+        finishVisits()
     }
 
-    func reloadSaved() {
-        flushSavedIfNeeded()
-        // Skip reading and decoding when the file stamp has not changed since the last clean load.
-        if !savedBlocked, savedStamp != nil, store.fileStamp(at: savedFile) == savedStamp {
-            return
-        }
-        switch store.loadSaved(from: savedFile) {
-        case .absent:
-            savedData = nil
-            savedStamp = nil
-            savedBlocked = false
-            if !saved.isEmpty { saved = [] }
-            if !highlights.isEmpty { highlights = [] }
-            setSavedIssue(nil)
-        case .loaded(let words, let data, let stamp):
-            savedStamp = stamp
-            savedBlocked = false
-            if data != savedData {
-                savedData = data
-                if saved != words { saved = words }
-                highlights = Set(words)
+    private func load() {
+        let stamp = savedState.pending == 0 && !savedState.blocked ? savedState.confirmed?.stamp : nil
+        let folder = savedFile.deletingLastPathComponent()
+        let prepareSaved = !savedReady || savedState.blocked
+        Self.saves.submit(to: savedState, reading: true) { [store, savedFile, legacyFolder] _ in
+            var migrationIssue: String?
+            if prepareSaved {
+                if let issue = store.ensureDirectory(at: folder) {
+                    return legacyFolder == nil ? .unreadable(issue) : .migrationFailed(issue)
+                }
+                if let legacyFolder, Self.different(legacyFolder, folder) {
+                    migrationIssue = store.migrateSaved(from: legacyFolder.appendingPathComponent("saved.json"), to: savedFile)
+                }
             }
-            setSavedIssue(nil)
-        case .corrupted(let message), .failed(let message):
-            savedBlocked = true
-            setSavedIssue(message)
-        }
+            switch store.loadSaved(from: savedFile, unlessUnchanged: stamp) {
+            case nil: return .unchanged
+            case .absent:
+                if let migrationIssue { return .migrationFailed(migrationIssue) }
+                return .confirmed(SavedSnapshot([]))
+            case .loaded(let words, _, let stamp):
+                let current = SavedSnapshot(words, stamp)
+                if let migrationIssue { return .failed(migrationIssue, lastGood: current) }
+                return .confirmed(current)
+            case .corrupted(let message), .failed(let message):
+                if let migrationIssue { return .migrationFailed(migrationIssue) }
+                return .unreadable(message)
+            }
+        } notify: { [weak self] in self?.receiveSaved() }
+
+        checkingRecent = true
+        let prepareRecent = !recentReady || recentState.blocked
+        Self.history.submit(to: recentState, reading: true) { [store, recentFile, legacyFolder] _ in
+            var migrationIssue: String?
+            if prepareRecent {
+                if let issue = store.ensureDirectory(at: folder) {
+                    return legacyFolder == nil ? .unreadable(issue) : .migrationFailed(issue)
+                }
+                if let legacyFolder, Self.different(legacyFolder, folder) {
+                    migrationIssue = store.migrateRecent(
+                        from: legacyFolder.appendingPathComponent("recent.json"), to: recentFile, limit: Self.recentLimit
+                    )
+                }
+            }
+            switch store.loadRecent(from: recentFile) {
+            case .absent:
+                if let migrationIssue { return .migrationFailed(migrationIssue) }
+                return .confirmed(RecentSnapshot())
+            case .loaded(let snapshot, _, _):
+                if let migrationIssue { return .failed(migrationIssue, lastGood: snapshot) }
+                return .confirmed(snapshot)
+            case .corrupted(let message), .failed(let message):
+                if let migrationIssue { return .migrationFailed(migrationIssue) }
+                return .unreadable(message)
+            }
+        } notify: { [weak self] in self?.receiveRecent() }
     }
 
-    private func reloadRecent() {
-        let outcome: FileReadResult<RecentSnapshot> = Self.history.sync {
-            store.loadRecent(from: recentFile)
-        }
-        consumeAsyncRecentOutcome()
-        switch outcome {
-        case .absent:
-            recentBlocked = false
-            if !recent.isEmpty { recent = [] }
-            if !recordsRecent { recordsRecent = true }
-            setRecentIssue(nil)
-        case .loaded(let snapshot, _, _):
-            recentBlocked = false
-            if recent != snapshot.words { recent = snapshot.words }
-            let enabled = !snapshot.paused
-            if recordsRecent != enabled { recordsRecent = enabled }
-            setRecentIssue(nil)
-        case .corrupted(let message), .failed(let message):
-            recentBlocked = true
-            setRecentIssue(message)
-        }
+    nonisolated private static func different(_ a: URL, _ b: URL) -> Bool {
+        a.resolvingSymlinksInPath().standardizedFileURL.path != b.resolvingSymlinksInPath().standardizedFileURL.path
     }
 
-    /// Let queued visits and background saved updates finish before the app or the share sheet suspends.
+    /// Synchronous barrier for initial loads and callers that need an immediate snapshot.
     func finishVisits() {
-        Self.history.sync {}
-        consumeAsyncRecentOutcome()
-        flushSavedIfNeeded()
+        if recentState.pending > 0 { Self.history.flush() }
+        if savedState.pending > 0 { Self.saves.flush() }
+        receiveRecent()
+        receiveSaved()
     }
+
+    /// Include imports that are still parsing, and edits submitted while
+    /// suspended at a previous barrier. Pure reads never delay dismissal.
+    func finishPendingWrites() async {
+        let writes = [recentState.writes, savedState.writes]
+        while let group = writes.first(where: { $0.wait(timeout: .now()) == .timedOut }) {
+            await withCheckedContinuation { continuation in
+                group.notify(queue: .main) { continuation.resume() }
+            }
+        }
+        receiveRecent()
+        receiveSaved()
+    }
+
+    #if os(iOS)
+    /// A swipe can dismiss the extension without going through Close. Give
+    /// durable writes time to finish without blocking UIKit or the host.
+    func finishExtensionWrites() {
+        let pending = [recentState.writes, savedState.writes].filter { $0.wait(timeout: .now()) == .timedOut }
+        guard !pending.isEmpty else { return }
+        ProcessInfo.processInfo.performExpiringActivity(withReason: "Save words") { expired in
+            if !expired { for group in pending { group.wait() } }
+        }
+    }
+    #endif
 
     func isSaved(_ word: String) -> Bool { highlights.contains(word) }
 
     func setSaved(_ word: String, _ on: Bool) {
-        let key = savedKey
-        let file = savedFile
-        let store = store
-        let result = Self.savedQueue.sync {
-            let result = store.mutateSaved(in: file) { words in
-                if let existing = words.firstIndex(of: word) {
-                    if on && existing == 0 { return false }
-                    words.removeAll { $0 == word }
-                } else if !on {
-                    return false
-                }
-                if on { words.insert(word, at: 0) }
-                return true
-            }
-            Self.savedState.withLock { states in
-                var state = states[key, default: SavedQueueState()]
-                state.generation &+= 1
-                state.outcome = nil
-                states[key] = state
-            }
-            return result
-        }
-        applySavedMutation(result, rollbackOnFailure: false)
+        setSavedInBackground(word, on)
+        Self.saves.flush()
+        receiveSaved()
     }
 
-    /// Updates Saved optimistically and persists off the main thread in strict FIFO order.
-    /// Recommended for UI toggles when Saved may hold tens of thousands of entries.
     func setSavedInBackground(_ word: String, _ on: Bool) {
-        let key = savedKey
-        if !savedBlocked {
-            if let existing = highlights.contains(word) ? saved.firstIndex(of: word) : nil {
-                if on && existing == 0 {
-                    let hasInFlight = Self.savedState.withLock { ($0[key]?.inFlight ?? 0) > 0 }
-                    if !hasInFlight { return }
-                }
-                saved.removeAll { $0 == word }
-                if !on { highlights.remove(word) }
-            } else if !on {
-                let hasInFlight = Self.savedState.withLock { ($0[key]?.inFlight ?? 0) > 0 }
-                if !hasInFlight { return }
-            } else {
+        let change = SavedChange(word: word, on: on)
+        if !savedState.blocked {
+            if highlights.contains(word), !on || saved.first != word {
+                if change.apply(to: &saved), !on { highlights.remove(word) }
+            } else if on && saved.first != word {
+                saved.insert(word, at: 0)
                 highlights.insert(word)
             }
-            if on { saved.insert(word, at: 0) }
         }
-
-        let gen = Self.savedState.withLock { states -> UInt64 in
-            var state = states[key, default: SavedQueueState()]
-            state.generation &+= 1
-            state.inFlight += 1
-            states[key] = state
-            return state.generation
-        }
-
-        let file = savedFile
-        let store = store
-        Self.savedQueue.async { [weak self] in
-            let result = store.mutateSaved(in: file) { words in
-                if let existing = words.firstIndex(of: word) {
-                    if on && existing == 0 { return false }
-                    words.removeAll { $0 == word }
-                } else if !on {
-                    return false
+        Self.saves.submit(to: savedState, change: change) { [store, savedFile] changes in
+            let result = store.mutateSaved(in: savedFile) { words in
+                var changed = false
+                for edit in changes {
+                    if edit.apply(to: &words) { changed = true }
                 }
-                if on { words.insert(word, at: 0) }
-                return true
+                return changed
             }
-            Self.savedState.withLock { states in
-                var state = states[key, default: SavedQueueState()]
-                state.inFlight = max(0, state.inFlight - 1)
-                if gen >= (state.outcome?.generation ?? 0) {
-                    state.outcome = (gen, result)
-                }
-                states[key] = state
+            switch result {
+            case .updated(let words, _, let stamp), .unchanged(let words, _, let stamp):
+                return .confirmed(SavedSnapshot(words, stamp))
+            case .failed(let message, let previous):
+                if let previous { return .failed(message, lastGood: SavedSnapshot(previous)) }
+                return .unreadable(message)
             }
-            Task { @MainActor [weak self] in
-                self?.consumeAsyncSavedOutcome()
-            }
-        }
+        } notify: { [weak self] in self?.receiveSaved() }
     }
 
     func record(_ word: String) {
-        guard recordsRecent, !recentBlocked, recent.first != word else { return }
-        var next = RecentSnapshot(words: recent)
-        next.visit(word, limit: Self.recentLimit)
-        recent = next.words
-        // A burst of lookups needs one merge with the extension's history.
-        // Take the batch before doing I/O so new arrivals queue the next write.
-        let key = recentKey
-        let first = Self.pending.withLock { pending in
-            pending[key, default: []].append(word)
-            return pending[key]?.count == 1
+        guard recordsRecent, !recentState.blocked else { return }
+        // During launch and foreground reloads the privacy setting on disk
+        // may differ. Don't display a visit until the store has checked it.
+        if !checkingRecent, recent.first != word {
+            var snapshot = RecentSnapshot(words: recent)
+            snapshot.visit(word, limit: Self.recentLimit)
+            recent = snapshot.words
         }
-        guard first else { return }
-        let file = recentFile
-        let store = store
-        Self.history.async { [weak self] in
-            let visits = Self.pending.withLock { $0.removeValue(forKey: key) ?? [] }
-            let result = store.recordVisits(visits, in: file, limit: Self.recentLimit)
-            let issue: String?
-            switch result {
-            case .failed(let message):
-                issue = message
-            case .updated, .unchanged, .paused:
-                issue = nil
-            }
-            Self.recentOutcomes.withLock { $0[key] = issue }
-            Task { @MainActor [weak self] in
-                self?.consumeAsyncRecentOutcome()
-            }
-        }
+        Self.history.submit(to: recentState, change: word) { [store, recentFile] visits in
+            store.recordVisits(visits, in: recentFile, limit: Self.recentLimit).update
+        } notify: { [weak self] in self?.receiveRecent() }
     }
 
     func removeRecent(_ word: String) {
-        mutateRecent { snapshot, existed in
-            guard existed, snapshot.words.contains(word) else { return false }
-            snapshot.words.removeAll { $0 == word }
-            return true
-        }
+        mutateRecent { $0.words.removeAll { $0 == word } }
     }
 
     func clearRecent() {
-        mutateRecent { snapshot, existed in
-            if !existed && snapshot.words.isEmpty && !snapshot.paused {
-                return false
-            }
-            if existed && snapshot.words.isEmpty {
-                return false
-            }
-            snapshot.words = []
-            return true
-        }
+        mutateRecent(clearingHistory: true) { $0.words.removeAll() }
     }
 
     func setRecordsRecent(_ on: Bool) {
-        mutateRecent { snapshot, existed in
-            if existed && snapshot.paused == !on { return false }
-            snapshot.paused = !on
-            return true
+        mutateRecent { $0.paused = !on }
+    }
+
+    private func mutateRecent(clearingHistory: Bool = false, _ edit: @escaping @Sendable (inout RecentSnapshot) -> Void) {
+        if !recentState.blocked {
+            var snapshot = RecentSnapshot(words: recent, paused: !recordsRecent)
+            edit(&snapshot)
+            display(snapshot)
         }
+        Self.history.submit(to: recentState) { [store, recentFile, legacyFolder] _ in
+            let result = store.mutateRecent(in: recentFile) { snapshot, _ in
+                let previous = snapshot
+                edit(&snapshot)
+                return previous != snapshot
+            }.update
+            // A confirmed Clear covers the old private copy too. Preserve its
+            // recording preference and leave a damaged source untouched.
+            if clearingHistory, case .confirmed(let snapshot) = result,
+               let legacyFolder, Self.different(legacyFolder, recentFile.deletingLastPathComponent()),
+               let issue = store.clearLegacyHistory(in: legacyFolder) {
+                return .failed(issue, lastGood: snapshot)
+            }
+            return result
+        } notify: { [weak self] in self?.receiveRecent() }
+        if !background {
+            Self.history.flush()
+            receiveRecent()
+        }
+    }
+
+    private func receiveSaved() {
+        let value = savedState.drain()
+        if savedState.pending == 0 {
+            if !savedReady { savedReady = true }
+            if let value, value.words != saved {
+                saved = value.words
+                highlights = value.highlights
+            } else if savedState.confirmed == nil, !saved.isEmpty {
+                saved = []
+                highlights = []
+            }
+        }
+        publishIssue()
+    }
+
+    private func receiveRecent() {
+        let value = recentState.drain()
+        if recentState.pending == 0 {
+            checkingRecent = false
+            if !recentReady { recentReady = true }
+            if let value { display(value) }
+            else if recentState.confirmed == nil { display(RecentSnapshot(paused: true)) }
+        }
+        publishIssue()
+    }
+
+    private func display(_ snapshot: RecentSnapshot) {
+        if snapshot.words != recent { recent = snapshot.words }
+        if recordsRecent == snapshot.paused { recordsRecent = !snapshot.paused }
+    }
+
+    private func publishIssue() {
+        let messages = [savedState.issue, recentState.issue].compactMap { $0 }
+        let combined = messages.isEmpty ? nil : messages.joined(separator: " ")
+        if storageIssue != combined { storageIssue = combined }
     }
 
     /// Reads, validates, and atomically appends words from a local CSV or plain text file off the main thread.
@@ -347,9 +293,10 @@ final class Library {
         kind: SavedImportKind? = nil,
         availableWords: (@Sendable ([String]) -> Set<String>)? = nil
     ) async throws -> SavedImportReport {
-        let detectedKind = kind ?? SavedImportKind.detect(url: url)
-        let data = try await Task.detached(priority: .userInitiated) {
-            try LibraryFormat.readBoundedData(from: url, maxBytes: LibraryFormat.maxImportBytes)
+        savedState.writes.enter()
+        defer { savedState.writes.leave() }
+        let (data, detectedKind) = try await Task.detached(priority: .userInitiated) {
+            try LibraryFormat.readImport(from: url, kind: kind)
         }.value
         try Task.checkCancellation()
         return try await importSaved(data: data, kind: detectedKind, availableWords: availableWords)
@@ -361,6 +308,8 @@ final class Library {
         kind: SavedImportKind,
         availableWords: (@Sendable ([String]) -> Set<String>)? = nil
     ) async throws -> SavedImportReport {
+        savedState.writes.enter()
+        defer { savedState.writes.leave() }
         let parsed = try await Task.detached(priority: .userInitiated) {
             try LibraryFormat.parseImport(
                 data: data,
@@ -375,187 +324,43 @@ final class Library {
             return SavedImportReport(totalEntries: 0, added: 0, alreadySaved: 0, duplicateInFile: 0, unavailable: 0)
         }
 
-        let currentSnapshot = saved
+        // Validate every unique candidate. A word already on screen may
+        // disappear before commit (another process, or a failed toggle).
         let missingWords: Set<String>?
         if let availableWords {
             missingWords = await Task.detached(priority: .userInitiated) {
-                Self.findUnavailableWords(parsed: parsed, existing: currentSnapshot, availableWords: availableWords)
+                Self.findUnavailableWords(parsed: parsed, availableWords: availableWords)
             }.value
         } else {
             missingWords = nil
         }
         try Task.checkCancellation()
 
-        let key = savedKey
-        let file = savedFile
-        let store = store
-        let (result, committedGeneration) = await Task.detached(priority: .userInitiated) {
-            Self.savedQueue.sync {
-                let result = store.appendSaved(in: file, parsed: parsed, unavailableWords: missingWords)
-                let gen = Self.savedState.withLock { states -> UInt64 in
-                    var state = states[key, default: SavedQueueState()]
-                    state.generation &+= 1
-                    state.outcome = nil
-                    states[key] = state
-                    return state.generation
-                }
-                return (result, gen)
+        let result: ImportCommitResult = await Self.saves.commit(to: savedState) { [store, savedFile] failure in
+            if let failure { return (.unreadable(failure), .failed(message: failure, lastGood: nil)) }
+            let result = store.appendSaved(in: savedFile, parsed: parsed, unavailableWords: missingWords)
+            switch result {
+            case .committed(let words, _, let stamp, _), .unchanged(let words, _, let stamp, _):
+                return (.confirmed(SavedSnapshot(words, stamp)), result)
+            case .failed(let message, let previous):
+                guard let previous else { return (.unreadable(message), result) }
+                return (.failed(message, lastGood: SavedSnapshot(previous)), result)
             }
-        }.value
-
-        let latestGeneration = Self.savedState.withLock { $0[key]?.generation ?? committedGeneration }
-        let isLatest = latestGeneration == committedGeneration
-
+        }
+        receiveSaved()
         switch result {
-        case .committed(let words, let bytes, let stamp, let report):
-            if isLatest {
-                savedBlocked = false
-                savedData = bytes
-                savedStamp = stamp
-                if saved != words { saved = words }
-                highlights = Set(words)
-                setSavedIssue(nil)
-            }
-            return report
-        case .unchanged(let words, let bytes, let stamp, let report):
-            if isLatest {
-                savedBlocked = false
-                if let bytes { savedData = bytes }
-                savedStamp = stamp
-                if saved != words { saved = words }
-                highlights = Set(words)
-                setSavedIssue(nil)
-            }
-            return report
-        case .failed(let message):
-            savedBlocked = true
-            setSavedIssue(message)
-            throw SavedImportError.storageUnavailable(message)
-        }
-    }
-
-    // MARK: - Private helpers
-
-    private func applySavedMutation(_ result: SavedMutationResult, rollbackOnFailure: Bool) {
-        switch result {
-        case .updated(let words, let data, let stamp):
-            savedBlocked = false
-            savedData = data
-            savedStamp = stamp
-            if saved != words {
-                saved = words
-                highlights = Set(words)
-            }
-            setSavedIssue(nil)
-        case .unchanged(let words, let data, let stamp):
-            savedBlocked = false
-            savedData = data
-            if saved != words {
-                saved = words
-                highlights = Set(words)
-            }
-            savedStamp = stamp
-            setSavedIssue(nil)
-        case .failed(let message, let lastGood):
-            savedBlocked = true
-            if rollbackOnFailure {
-                // A lock or read error precedes the store's snapshot. Restore
-                // our last confirmed data in that case, never a pending toggle.
-                let previous = lastGood ?? savedData.flatMap { try? JSONDecoder().decode([String].self, from: $0) } ?? []
-                var seen = Set<String>()
-                saved = previous.filter { seen.insert($0).inserted }
-                highlights = seen
-            }
-            setSavedIssue(message)
-        }
-    }
-
-    private func flushSavedIfNeeded() {
-        let needsSync = Self.savedState.withLock { ($0[savedKey]?.inFlight ?? 0) > 0 }
-        if needsSync {
-            Self.savedQueue.sync {}
-        }
-        consumeAsyncSavedOutcome()
-    }
-
-    private func consumeAsyncSavedOutcome() {
-        let key = savedKey
-        let maybeOutcome = Self.savedState.withLock { states -> SavedMutationResult? in
-            guard var state = states[key], let outcome = state.outcome else { return nil }
-            if outcome.generation == state.generation {
-                state.outcome = nil
-                states[key] = state
-                return outcome.result
-            }
-            if case .failed = outcome.result {
-                state.outcome = nil
-                states[key] = state
-                return outcome.result
-            }
-            return nil
-        }
-        guard let result = maybeOutcome else { return }
-        applySavedMutation(result, rollbackOnFailure: true)
-    }
-
-    private func mutateRecent(_ transform: @escaping @Sendable (inout RecentSnapshot, Bool) -> Bool) {
-        let file = recentFile
-        let store = store
-        let outcome = Self.history.sync {
-            store.mutateRecent(in: file, transform)
-        }
-        consumeAsyncRecentOutcome()
-        switch outcome {
-        case .updated(let snapshot, _), .unchanged(let snapshot, _), .paused(let snapshot, _):
-            recentBlocked = false
-            if recent != snapshot.words { recent = snapshot.words }
-            let enabled = !snapshot.paused
-            if recordsRecent != enabled { recordsRecent = enabled }
-            setRecentIssue(nil)
-        case .failed(let message):
-            recentBlocked = true
-            setRecentIssue(message)
-        }
-    }
-
-    private func consumeAsyncRecentOutcome() {
-        let maybeOutcome = Self.recentOutcomes.withLock { $0.removeValue(forKey: recentKey) }
-        guard let outcome = maybeOutcome else { return }
-        if let message = outcome {
-            recentBlocked = true
-            setRecentIssue(message)
-        } else {
-            recentBlocked = false
-            setRecentIssue(nil)
-        }
-    }
-
-    private func setSavedIssue(_ message: String?) {
-        savedIssue = message
-        publishStorageIssue()
-    }
-
-    private func setRecentIssue(_ message: String?) {
-        recentIssue = message
-        publishStorageIssue()
-    }
-
-    private func publishStorageIssue() {
-        let messages = [savedIssue, recentIssue].compactMap { $0 }
-        let combined = messages.isEmpty ? nil : messages.joined(separator: " ")
-        if storageIssue != combined {
-            storageIssue = combined
+        case .committed(_, _, _, let report), .unchanged(_, _, _, let report): return report
+        case .failed(let message, _): throw SavedImportError.storageUnavailable(message)
         }
     }
 
     nonisolated private static func findUnavailableWords(
         parsed: [String],
-        existing: [String],
         availableWords: @Sendable ([String]) -> Set<String>
     ) -> Set<String> {
-        let candidates = LibraryFormat.planImport(parsed: parsed, existing: existing).newWords
+        let candidates = Set(parsed)
         guard !candidates.isEmpty else { return [] }
-        let lookupable = candidates.filter { !$0.contains("\n") && !$0.contains("\r") }
+        let lookupable = candidates.compactMap { $0.contains(where: \.isNewline) ? nil : $0 }
         var found = Set<String>()
         found.reserveCapacity(lookupable.count)
         let batchSize = 500
@@ -571,5 +376,45 @@ final class Library {
             missing.insert(word)
         }
         return missing
+    }
+}
+
+private struct SavedChange: Sendable {
+    let word: String
+    let on: Bool
+
+    func apply(to words: inout [String]) -> Bool {
+        if let existing = words.firstIndex(of: word) {
+            if on && existing == 0 { return false }
+            words.remove(at: existing)
+        } else if !on {
+            return false
+        }
+        if on { words.insert(word, at: 0) }
+        return true
+    }
+}
+
+private struct SavedSnapshot: Sendable {
+    let words: [String]
+    let highlights: Set<String>
+    let stamp: FileStamp?
+
+    init(_ words: [String], _ stamp: FileStamp? = nil) {
+        self.words = words
+        self.highlights = Set(words)
+        self.stamp = stamp
+    }
+}
+
+private extension RecentMutationResult {
+    var update: LibraryFile<RecentSnapshot>.Update {
+        switch self {
+        case .updated(let snapshot, _), .unchanged(let snapshot, _), .paused(let snapshot, _):
+            return .confirmed(snapshot)
+        case .failed(let message, let previous):
+            if let previous { return .failed(message, lastGood: previous) }
+            return .unreadable(message)
+        }
     }
 }

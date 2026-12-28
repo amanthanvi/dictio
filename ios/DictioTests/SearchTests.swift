@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import Dictio
 
@@ -230,6 +231,81 @@ struct SearchTests {
         checkAnswer("run", "run")
     }
 
+    @Test func largeShelvesReadOnlyNearbyWindowsAndRememberMissingWords() async throws {
+        let words = (0..<50_000).map { "fixture-\($0)" }
+        let cache = ShelfRows { words in
+            words.filter { $0 != "fixture-5" }.map { Hit(word: $0, pos: "noun", gloss: "Test", form: false) }
+        }
+        let step = ShelfRows.step
+        let first = try #require(cache.request(words, at: 0))
+        for row in 1..<step { #expect(cache.request(words, at: row) == nil) }
+        await first.value
+        #expect(cache.entries.count == 2 * step)
+        #expect(cache.entries[words[5]] == .missing)
+        #expect(cache.request(words, at: 5) == nil)
+        #expect(cache.entries[words[step + 1]] != nil)
+        for index in stride(from: step, through: 400, by: step) {
+            await cache.request(words, at: index)?.value
+            #expect(cache.entries.count <= ShelfRows.capacity)
+            #expect(cache.entries[words[index + step]] != nil)
+        }
+        #expect(cache.entries[words[0]] == nil)
+        await cache.request(words, at: 27_199)?.value
+        #expect(cache.entries[words[27_199]] != nil)
+        await cache.request(words, at: words.count - 1)?.value
+        #expect(cache.entries[words.last!] != nil)
+        #expect(cache.request([], at: 0) == nil)
+    }
+
+    @Test func slowShelfBatchesCannotEvictTheReadersCurrentWindow() async throws {
+        let words = (0..<2_000).map { "shelf-\($0)" }
+        let gate = LookupGate()
+        let cache = ShelfRows { batch in
+            _ = await gate.lookup(batch[0])
+            return batch.map { Hit(word: $0, pos: "noun", gloss: "Meaning", form: false) }
+        }
+        var earlier: [(Task<Void, Never>, LookupGate.Call)] = []
+        for index in stride(from: 100, through: 700, by: 100) {
+            let task = try #require(cache.request(words, at: index))
+            earlier.append((task, try await gate.next()))
+        }
+        let visible = try #require(cache.request(words, at: 1_500))
+        let call = try await gate.next()
+        call.reply.resume(returning: nil)
+        await visible.value
+        for (task, call) in earlier.reversed() {
+            call.reply.resume(returning: nil)
+            await task.value
+            #expect(cache.entries.count <= ShelfRows.capacity)
+        }
+        #expect(cache.entries[words[1_500]] != nil)
+        #expect(cache.entries[words[1_500 + ShelfRows.step]] != nil)
+        #expect(cache.entries[words[100]] == nil)
+        let back = try #require(cache.request(words, at: 100))
+        let again = try await gate.next()
+        again.reply.resume(returning: nil)
+        await back.value
+        #expect(cache.entries[words[100]] != nil)
+        #expect(cache.entries[words[1_500]] != nil)
+    }
+
+    @Test func leavingTheOldWidthCannotCancelTheNewField() async throws {
+        let phone = UUID(), sidebar = UUID()
+        var opened: [String] = []
+        search.resume(on: phone)
+        search.edit("*ology") { opened.append($0) }
+        let pending = try await gate.next()
+        search.resume(on: sidebar)
+        #expect(search.submit() == nil)
+        search.pause(on: phone)
+        pending.reply.resume(returning: Suggestions(hits: [Hit(word: "biology", pos: "", gloss: "", form: false)], guess: false))
+        await search.job?.value
+        checkAnswer("*ology", "biology")
+        #expect(opened == ["biology"])
+        search.pause(on: sidebar)
+        #expect(search.job == nil)
+    }
+
     @Test func fieldEditsReusePrefixesAndRejectLateSubmissions() async throws {
         var opened: [String] = []
         func edit(_ text: String) { search.edit(text) { opened.append($0) } }
@@ -254,7 +330,9 @@ struct SearchTests {
         let again = try await gate.next()
         let cancelled = search.job
         #expect(search.submit() == nil)
-        search.pause()
+        let screen = UUID()
+        search.resume(on: screen)
+        search.pause(on: screen)
         again.reply.resume(returning: Suggestions(hits: [Hit(word: "run", pos: "", gloss: "", form: false)], guess: false))
         await cancelled?.value
         #expect(opened.isEmpty && !search.hasDisplayed)

@@ -40,29 +40,38 @@ enum SelectedLookup {
     /// Maximum single-token length passed to suggestion lookup.
     nonisolated static let maxSuggestChars = 40
 
-    /// Exact lookup for the shared selection. Fast enough to run synchronously on entry open.
+    /// Strip a single question mark only at the end of a sentence. Keep
+    /// internal or repeated wildcards out of both resolve and suggestions.
+    private nonisolated static func query(_ raw: String, maxChars: Int) -> String? {
+        guard var text = collapsedSelection(raw, maxChars: maxChars) else { return nil }
+        if let end = text.lastIndex(where: { !"\"'”’)]}!»".contains($0) }), text[end] == "?" {
+            text.remove(at: end)
+        }
+        guard !text.isEmpty, !isNonDictionaryText(text) else { return nil }
+        return text
+    }
+
     nonisolated static func resolveExact(_ raw: String, engine: SelectedLookupEngine = .live) -> String? {
-        guard let bounded = collapsedSelection(raw, maxChars: maxSelectionChars + 40) else { return nil }
-        guard !isNonDictionaryText(bounded) else { return nil }
+        guard let bounded = query(raw, maxChars: maxSelectionChars + 40) else { return nil }
         return engine.resolve(bounded, true)
     }
 
     /// Cheap synchronous check so clearly unrecoverable selections (empty, long prose, URLs)
     /// skip background work and render the empty state immediately with no loading flash.
     nonisolated static func canAttemptRecovery(_ raw: String) -> Bool {
-        guard let bounded = collapsedSelection(raw, maxChars: maxSelectionChars) else { return false }
-        guard !isNonDictionaryText(bounded) else { return false }
+        guard let bounded = query(raw, maxChars: maxSelectionChars) else { return false }
         let words = WordText.words(in: bounded)
         guard !words.isEmpty, words.count <= maxPhraseWords else { return false }
         return words.contains { range in bounded[range].contains(where: \.isLetter) }
     }
 
-    /// Short title for the unavailable view when neither exact lookup nor recovery finds anything.
-    nonisolated static func unavailableTitle(for raw: String) -> String {
-        guard let bounded = collapsedSelection(raw, maxChars: 59) else { return "Nothing to look up" }
-        let parts = bounded.split(separator: " ")
-        guard (1...4).contains(parts.count) else { return "Nothing to look up" }
-        return "No entry for “\(bounded)”"
+    /// Echo only a short, word-like selection when lookup and suggestions both miss.
+    nonisolated static func unmatchedQuery(in raw: String) -> String? {
+        guard let bounded = query(raw, maxChars: 59), bounded.contains(where: \.isLetter) else { return nil }
+        let parts = WordText.words(in: bounded)
+        guard let first = parts.first, let last = parts.last, parts.count <= 4,
+              parts.allSatisfy({ bounded[$0].count <= maxSuggestChars }) else { return nil }
+        return String(bounded[first.lowerBound..<last.upperBound])
     }
 
     /// Runs off the main actor after exact lookup fails. Never invokes wildcard scans,
@@ -79,8 +88,7 @@ enum SelectedLookup {
         _ raw: String,
         engine: SelectedLookupEngine = .live
     ) -> SelectedRecovery {
-        guard let bounded = collapsedSelection(raw, maxChars: maxSelectionChars) else { return .none }
-        guard !isNonDictionaryText(bounded) else { return .none }
+        guard let bounded = query(raw, maxChars: maxSelectionChars) else { return .none }
 
         let wordRanges = WordText.words(in: bounded)
         guard !wordRanges.isEmpty, wordRanges.count <= maxPhraseWords else { return .none }
@@ -108,8 +116,8 @@ enum SelectedLookup {
         guard token.count <= maxSuggestChars else { return .none }
         guard !containsWildcard(token) else { return .none }
 
-        // If stripping inner punctuation left a known exact word (e.g., "*ephemeral*"),
-        // still offer it deliberately instead of silently auto-opening.
+        // A known word recovered from a longer selection is a suggestion
+        // until the reader explicitly chooses it.
         if let exact = engine.resolve(token, true) {
             let hits = engine.rows([exact])
             if !hits.isEmpty {
@@ -118,6 +126,7 @@ enum SelectedLookup {
         }
 
         guard token.count >= minGuessLength else { return .none }
+        guard !Task.isCancelled else { return .none }
         let found = engine.suggest(token, maxSuggestions)
         guard !found.hits.isEmpty else { return .none }
 
@@ -142,6 +151,7 @@ enum SelectedLookup {
         var unresolvedLetterTokens = 0
 
         for range in wordRanges {
+            guard !Task.isCancelled else { return .none }
             let token = String(bounded[range])
             guard token.contains(where: \.isLetter) else { continue }
             letterTokens += 1
@@ -192,7 +202,7 @@ enum SelectedLookup {
     /// Collapses whitespace within bounded work. Returns `nil` when empty or longer than `maxChars`.
     nonisolated static func collapsedSelection(_ raw: String, maxChars: Int) -> String? {
         var result = ""
-        result.reserveCapacity(min(raw.utf8.count, maxChars))
+        result.reserveCapacity(maxChars)
         var inspected = 0
         var charCount = 0
         var pendingSpace = false
@@ -236,11 +246,11 @@ enum SelectedLookup {
     }
 
     private nonisolated static func isNonDictionaryText(_ text: String) -> Bool {
-        let lower = text.lowercased()
+        let lower = text.drop(while: { !$0.isLetter && !$0.isNumber }).lowercased()
         if lower.contains("://") || lower.hasPrefix("www.") || lower.hasPrefix("mailto:") {
             return true
         }
-        if text.contains("@") || text.contains("*") || text.dropLast().contains("?") {
+        if text.contains("@") || text.contains("*") || text.contains("?") {
             return true
         }
         // Reject file paths or URL-like multi-slash segments, while allowing "calm/serene".

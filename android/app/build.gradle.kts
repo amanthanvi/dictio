@@ -18,10 +18,10 @@ android {
         applicationId = "com.amanthanvi.dictio"
         minSdk = 28
         targetSdk = 37
-        versionCode = 2
+        versionCode = 3
         versionName = "1.0.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        ndk { abiFilters += "arm64-v8a" }
+        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
 
     buildTypes {
@@ -47,25 +47,48 @@ android {
     packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
 }
 
-val copyDictionary = tasks.register<Sync>("copyDictionary") {
-    from(dictionary) { include("en.dictio") }
-    from(repo.resolve("licenses")) { include("NOTICES.txt") }
-    into(layout.buildDirectory.dir("dictionary"))
+val engineInputs = files(
+    repo.resolve("Cargo.toml"), repo.resolve("Cargo.lock"), repo.resolve("core/Cargo.toml"),
+    fileTree(repo.resolve("core/src")),
+)
+
+val indexDictionary = tasks.register<Exec>("indexDictionary") {
+    val source = dictionary.resolve("en.dictio")
+    val output = layout.buildDirectory.file("indexed/en.dictio")
+    inputs.files(
+        source, engineInputs, repo.resolve("core/examples/mobile_pack.rs"),
+        repo.resolve("scripts/mobile-pack.sh"),
+    )
+    outputs.file(output)
+    workingDir = repo
+    commandLine("sh", "scripts/mobile-pack.sh", output.get().asFile)
     doFirst {
-        check(inputs.files.any { it.name == "en.dictio" }) {
+        check(source.isFile) {
             "build/en.dictio is missing. Run scripts/fetch-pack.sh, or build it as described in data/README.md."
         }
     }
 }
 
+val copyDictionary = tasks.register<Sync>("copyDictionary") {
+    from(indexDictionary)
+    from(repo.resolve("licenses")) { include("NOTICES.txt") }
+    into(layout.buildDirectory.dir("dictionary"))
+}
+
 val buildEngine = tasks.register<Exec>("buildEngine") {
+    val engineAbis = android.defaultConfig.ndk.abiFilters.sorted()
     val sdk = providers.environmentVariable("ANDROID_HOME").orNull
         ?: Properties().apply { rootDir.resolve("local.properties").takeIf(File::exists)?.reader()?.use(::load) }.getProperty("sdk.dir")
     workingDir = repo
     environment("ANDROID_NDK_HOME", "$sdk/ndk/${android.ndkVersion}")
-    commandLine("cargo", "ndk", "-t", "arm64-v8a", "-P", "28", "-o", "android/app/src/main/jniLibs", "build", "--release", "-p", "dictio-core", "--lib")
-    inputs.files(fileTree(repo.resolve("core/src")), repo.resolve("core/Cargo.toml"), repo.resolve("Cargo.lock"))
-    outputs.dir("src/main/jniLibs")
+    commandLine(
+        listOf("cargo", "ndk") + engineAbis.flatMap { listOf("-t", it) } +
+            listOf("-P", "28", "-o", "android/app/src/main/jniLibs", "build", "--locked", "--release", "-p", "dictio-core", "--lib"),
+    )
+    inputs.property("abis", engineAbis)
+    inputs.property("ndkVersion", android.ndkVersion)
+    inputs.files(engineInputs)
+    outputs.files(engineAbis.map { "src/main/jniLibs/$it/libdictio_core.so" })
 }
 
 tasks.named("preBuild") { dependsOn(copyDictionary, buildEngine) }
@@ -73,8 +96,9 @@ tasks.named("preBuild") { dependsOn(copyDictionary, buildEngine) }
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2026.12.00"))
     implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.runtime:runtime-retain")
     implementation("androidx.activity:activity-compose:1.13.1")
-    implementation("androidx.navigation3:navigation3-ui:1.2.2")
+    implementation("androidx.navigationevent:navigationevent-compose:1.1.2")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
 
     androidTestImplementation(platform("androidx.compose:compose-bom:2026.12.00"))

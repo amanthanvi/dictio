@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import Synchronization
 import Testing
 @testable import Dictio
 
@@ -331,6 +332,322 @@ struct LibraryStorageTests {
         #expect(failing.storageIssue?.contains("storage space") == true)
         #expect(try Data(contentsOf: savedFile) == baseline)
     }
+
+    @Test func appAndExtensionCannotConsumeEachOthersResults() {
+        let folder = makeFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = LibraryStore(hooks: .init(beforeRename: { _ in ENOSPC }))
+        let app = Library(folder: folder, legacyFolder: nil, store: store)
+        let sheet = Library(folder: folder)
+        app.setSavedInBackground("lost", true)
+        sheet.setSavedInBackground("kept", true)
+        app.record("never written")
+        sheet.record("opened")
+        sheet.finishVisits()
+        app.finishVisits()
+
+        #expect(app.saved.isEmpty && app.recent.isEmpty)
+        #expect(app.storageIssue?.contains("storage space") == true)
+        #expect(sheet.saved == ["kept"] && sheet.recent == ["opened"])
+        #expect(sheet.storageIssue == nil)
+        app.reload()
+        #expect(app.saved == sheet.saved && app.recent == sheet.recent)
+        #expect(app.storageIssue != nil)
+        app.storageIssue = nil
+        #expect(app.storageIssue == nil)
+    }
+
+    @Test func failedSaveFollowedBySuccessKeepsTheErrorAndOnlyConfirmedWords() {
+        let folder = makeFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let first = Mutex(true)
+        let started = DispatchSemaphore(value: 0), proceed = DispatchSemaphore(value: 0)
+        let store = LibraryStore(hooks: .init(beforeRename: { _ in
+            guard first.withLock({ wasFirst in
+                defer { wasFirst = false }
+                return wasFirst
+            }) else { return nil }
+            started.signal()
+            _ = proceed.wait(timeout: .now() + 5)
+            return ENOSPC
+        }))
+        let library = Library(folder: folder, legacyFolder: nil, store: store)
+        library.setSavedInBackground("lost", true)
+        #expect(started.wait(timeout: .now() + 5) == .success)
+        library.setSavedInBackground("kept", true)
+        proceed.signal()
+        library.reloadInBackground()
+        library.finishVisits()
+        #expect(library.storageIssue?.contains("storage space") == true)
+        #expect(library.saved == ["kept"])
+        #expect(Library(folder: folder).saved == library.saved)
+    }
+
+    @Test func queuedEditsCannotCrossAnotherOperation() {
+        let lane = LibraryQueue<String>("Dictio.test.batch")
+        let file = LibraryFile<[String]>()
+        let gate = DispatchSemaphore(value: 0)
+        let calls = Mutex<[[String]]>([])
+        lane.submit(to: file) { _ in
+            _ = gate.wait(timeout: .now() + 5)
+            return .unchanged
+        } notify: {}
+        for change in ["first", "second", nil, "last"] {
+            lane.submit(to: file, change: change) { words in
+                calls.withLock { $0.append(words) }
+                return .unchanged
+            } notify: {}
+        }
+        gate.signal()
+        lane.flush()
+        _ = file.drain()
+        #expect(file.pending == 0)
+        #expect(calls.withLock { $0 } == [["first", "second"], [], ["last"]])
+    }
+
+    @Test func pausedHistoryDoesNotFlashDuringStartupOrAfterExternalPause() {
+        let folder = makeFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let sheet = Library(folder: folder)
+        sheet.setRecordsRecent(false)
+        let app = Library(folder: folder, loadInBackground: true)
+        app.record("private")
+        #expect(app.recent.isEmpty)
+        app.finishVisits()
+        #expect(!app.recordsRecent && app.recent.isEmpty)
+        sheet.setRecordsRecent(true)
+        app.reload()
+        app.record("public")
+        app.finishVisits()
+        sheet.setRecordsRecent(false)
+        app.record("second private word")
+        app.finishVisits()
+        #expect(!app.recordsRecent && app.recent == ["public"])
+        #expect(Library(folder: folder).recent == ["public"])
+    }
+
+    @Test func loadingAndReloadingDoNotWaitForSavedFile() {
+        let folder = makeFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        Library(folder: folder).setSaved("seed", true)
+        let entered = DispatchSemaphore(value: 0), proceed = DispatchSemaphore(value: 0)
+        let held = Mutex(true)
+        let store = LibraryStore(hooks: .init(beforeRead: { file in
+            guard file.lastPathComponent == "saved.json", held.withLock({ $0 }) else { return nil }
+            entered.signal()
+            if proceed.wait(timeout: .now() + 5) == .timedOut { return EIO }
+            return nil
+        }))
+        let app = Library(folder: folder, legacyFolder: nil, store: store, loadInBackground: true)
+        #expect(entered.wait(timeout: .now() + 5) == .success)
+        app.setSavedInBackground("early", true)
+        app.reloadInBackground()
+        #expect(!app.savedReady && app.saved == ["early"])
+        held.withLock { $0 = false }
+        proceed.signal()
+        app.finishVisits()
+        #expect(app.savedReady && app.saved == ["early", "seed"])
+        #expect(app.storageIssue == nil)
+    }
+
+    @Test func failedDirectorySyncReflectsAlreadyRenamedFiles() {
+        let folder = makeFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = LibraryStore(hooks: .init(afterRenameBeforeDirSync: { _ in EIO }))
+        let library = Library(folder: folder, legacyFolder: nil, store: store)
+        library.setSavedInBackground("visible", true)
+        library.record("visited")
+        library.finishVisits()
+        let loaded = Library(folder: folder)
+        #expect(library.storageIssue != nil)
+        #expect(library.saved == ["visible"] && library.saved == loaded.saved)
+        #expect(library.recent == ["visited"] && library.recent == loaded.recent)
+    }
+
+    @Test func damagedSavedArrayWithTrailingCommaIsPreserved() throws {
+        let folder = makeFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let bytes = Data("[\"word\", \n ]\n".utf8)
+        let file = folder.appendingPathComponent("saved.json")
+        try bytes.write(to: file)
+        let library = Library(folder: folder)
+        library.setSaved("new", true)
+        #expect(library.storageIssue != nil)
+        #expect(try Data(contentsOf: file) == bytes)
+    }
+
+    @Test func importUsesActualDiskStateWhenAnotherOwnerRemovedAWord() async throws {
+        let folder = makeFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let app = Library(folder: folder)
+        app.setSaved("unknown", true)
+        Library(folder: folder).setSaved("unknown", false)
+        let report = try await app.importSaved(data: Data("unknown\n".utf8), kind: .plainText) { _ in [] }
+        #expect(report.added == 1 && report.unavailable == 1)
+        #expect(app.saved == ["unknown"])
+    }
+
+    @Test func migrationFailureBlocksEarlyChangesAndRetriesOnReload() throws {
+        let legacy = makeFolder(), group = makeFolder()
+        defer {
+            try? FileManager.default.removeItem(at: legacy)
+            try? FileManager.default.removeItem(at: group)
+        }
+        let previous = Library(folder: legacy)
+        previous.setSaved("existing", true)
+        previous.record("before")
+        previous.setRecordsRecent(false)
+        let fault = Mutex(true)
+        let store = LibraryStore(hooks: .init(beforeRename: { _ in fault.withLock { $0 } ? ENOSPC : nil }))
+        let app = Library(folder: group, legacyFolder: legacy, store: store, loadInBackground: true)
+        app.setSavedInBackground("early", true)
+        app.record("private")
+        app.finishVisits()
+        #expect(app.storageIssue != nil)
+        #expect(!app.recordsRecent)
+        fault.withLock { $0 = false }
+        app.setSaved("still blocked", true)
+        app.record("private again")
+        app.finishVisits()
+        #expect(!FileManager.default.fileExists(atPath: group.appendingPathComponent("saved.json").path))
+        #expect(!FileManager.default.fileExists(atPath: group.appendingPathComponent("recent.json").path))
+        app.reload()
+        #expect(app.storageIssue == nil)
+        #expect(app.saved == ["existing"] && app.recent == ["before"])
+        #expect(!app.recordsRecent)
+        app.clearRecent()
+        app.finishVisits()
+        previous.reload()
+        #expect(previous.recent.isEmpty && !previous.recordsRecent)
+        #expect(previous.saved == ["existing"])
+    }
+
+    @Test func brokenPrivacyFieldsNeverEnableRecording() throws {
+        let folder = makeFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let recent = folder.appendingPathComponent("recent.json")
+        for text in [
+            #"{"words":["old",],"paused":true}"#, #"{"words":[],}"#,
+            #"{"words":[],"paused":null}"#, #"{"words":[],"pAused":true}"#,
+            #"{"words":[],"paused":0}"#, #"{"words":[],"paused":"false"}"#,
+            #"{"words":[],"paused":false,"paused":true}"#, #"{"words":[],"words":["x"]}"#,
+        ] {
+            let original = Data(text.utf8)
+            #expect(RecentSnapshot.decodeFile(original) == nil, "Should refuse \(text)")
+            try original.write(to: recent)
+            let app = Library(folder: folder, loadInBackground: true)
+            app.record("private")
+            app.finishVisits()
+            #expect(app.storageIssue != nil, "Invalid history: \(text)")
+            #expect(!app.recordsRecent, "Recording: \(text)")
+            #expect(try Data(contentsOf: recent) == original, "Overwritten: \(text)")
+        }
+        let snapshot = RecentSnapshot(words: [#"a: ",] \quoted" name"#, ":{}"], paused: true)
+        try JSONEncoder().encode(snapshot).write(to: recent)
+        let valid = Library(folder: folder)
+        #expect(valid.recent == snapshot.words && !valid.recordsRecent)
+        #expect(valid.storageIssue == nil)
+    }
+
+    @Test func migrationAfterRenameKeepsVisibleStateAndReportsFailure() {
+        let legacy = makeFolder(), group = makeFolder()
+        defer {
+            try? FileManager.default.removeItem(at: legacy)
+            try? FileManager.default.removeItem(at: group)
+        }
+        let original = Library(folder: legacy)
+        original.setSaved("saved", true)
+        original.setRecordsRecent(false)
+        let store = LibraryStore(hooks: .init(afterRenameBeforeDirSync: { _ in EIO }))
+        let app = Library(folder: group, legacyFolder: legacy, store: store)
+        #expect(app.saved == ["saved"] && !app.recordsRecent)
+        #expect(app.storageIssue != nil)
+    }
+
+    @Test func importReadFailureClearsWhenRepaired() async throws {
+        let folder = makeFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let app = Library(folder: folder)
+        let file = folder.appendingPathComponent("saved.json")
+        try Data("broken".utf8).write(to: file)
+        do {
+            _ = try await app.importSaved(data: Data("new".utf8), kind: .plainText)
+            Issue.record("Import should have failed on the unreadable file")
+        } catch SavedImportError.storageUnavailable {}
+        #expect(app.storageIssue != nil)
+        try Data(#"["saved"]"#.utf8).write(to: file)
+        app.reload()
+        #expect(app.storageIssue == nil && app.saved == ["saved"])
+    }
+
+    @Test func importBelongsToTheAppAndRejectsOverlappingPickerResults() async throws {
+        let folder = makeFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appending(path: "fixture.txt")
+        try Data("serene\ncalm\nserene\n".utf8).write(to: file)
+        let library = Library(folder: folder)
+        let importer = SavedWordImport()
+        #expect(importer.handle(.failure(CocoaError(.userCancelled)), library: library) == nil)
+        #expect(importer.notice == nil)
+        let task = try #require(importer.handle(.success([file]), library: library))
+        #expect(importer.busy)
+        #expect(importer.handle(.success([file]), library: library) == nil)
+
+        // The picker can disappear or the app can background immediately.
+        await library.finishPendingWrites()
+        #expect(Library(folder: folder).saved == ["serene", "calm"])
+        await task.value
+        #expect(!importer.busy)
+        #expect(importer.notice?.title == "Import complete")
+        #expect(importer.notice?.message == "Added 2 words. 1 duplicate in file.")
+        importer.notice = nil
+        let missing = folder.appending(path: "missing.txt")
+        await importer.handle(.success([missing]), library: library)?.value
+        #expect(importer.notice?.title == "Could not import words")
+        #expect(!importer.busy)
+        #expect(library.saved == ["serene", "calm"])
+    }
+
+    @Test func closeIgnoresAnUnmodifiedReadAndWaitsForAnActiveImport() async throws {
+        let folder = makeFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let entered = Mutex(false), proceed = DispatchSemaphore(value: 0)
+        let store = LibraryStore(hooks: .init(beforeRead: { file in
+            guard file.lastPathComponent == "saved.json" else { return nil }
+            entered.withLock { $0 = true }
+            if proceed.wait(timeout: .now() + 3) == .timedOut { return EIO }
+            return nil
+        }))
+        let app = Library(folder: folder, legacyFolder: nil, store: store, loadInBackground: true)
+        let timeout = ContinuousClock.now + .seconds(3)
+        while !entered.withLock({ $0 }) && ContinuousClock.now < timeout {
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        #expect(entered.withLock { $0 })
+        await app.finishPendingWrites()
+        #expect(!app.savedReady)
+        proceed.signal()
+        app.finishVisits()
+        #expect(app.storageIssue == nil)
+        let reader = Library(folder: folder)
+        let started = Mutex(false)
+        let task = Task { @MainActor in
+            try await reader.importSaved(data: Data("one\ntwo".utf8), kind: .plainText) { batch in
+                started.withLock { $0 = true }
+                Thread.sleep(forTimeInterval: 0.03)
+                return Set(batch)
+            }
+        }
+        let deadline = ContinuousClock.now + .seconds(3)
+        while !started.withLock({ $0 }) && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        #expect(started.withLock { $0 })
+        await reader.finishPendingWrites()
+        #expect(Library(folder: folder).saved == ["one", "two"])
+        _ = try await task.value
+    }
+
 }
 
 private final class LockedFlag: @unchecked Sendable {

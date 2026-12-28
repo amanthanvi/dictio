@@ -26,8 +26,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
-private val SelectionWhitespace = Regex("\\s+")
+internal const val MAX_RAW_SELECTION = 1024
 private const val MAX_SELECTION_LENGTH = 60
 private const val MAX_SCAN_LENGTH = 48
 private const val MAX_SELECTION_WORDS = 4
@@ -47,51 +48,69 @@ internal data class SelectedSuggestions(
     val hits: List<Hit> = emptyList(),
 )
 
-private fun isSelectionEdge(ch: Char): Boolean = !ch.isLetterOrDigit()
+internal fun looksLikeNonLookup(text: String): Boolean {
+    if ('*' in text || '?' in text || '@' in text || "://" in text || '\\' in text) return true
+    val start = text.trimStart { !it.isLetterOrDigit() }
+    return start.startsWith("www.", ignoreCase = true) || start.startsWith("mailto:", ignoreCase = true) ||
+        text.count { it == '/' } > 1
+}
 
-internal fun looksLikeNonLookup(text: String): Boolean =
-    text.contains('*') ||
-        text.contains('?') ||
-        text.contains("://") ||
-        text.contains('@') ||
-        text.startsWith("www.", ignoreCase = true)
-
-/**
- * Accepts only short plain words/phrases for fallback lookup. Wildcards, URLs, emails, blank text,
- * and long passages return null so no full-dictionary scan runs.
- */
-internal fun parseSelectionRecoveryInput(raw: String): SelectionRecoveryInput? {
-    if (raw.length > 1024) return null
-    val collapsed = raw.trim().replace(SelectionWhitespace, " ")
-    if (collapsed.isEmpty() || collapsed.length >= MAX_SELECTION_LENGTH) return null
-    if (looksLikeNonLookup(collapsed)) return null
-    val cleaned = collapsed.trim(::isSelectionEdge)
-    if (cleaned.isEmpty() || cleaned.any(Char::isLetterOrDigit).not()) return null
-    if (looksLikeNonLookup(cleaned)) return null
-    val rawTokens = cleaned.split(' ')
-    if (rawTokens.size !in 1..MAX_SELECTION_WORDS) return null
-    val words = rawTokens.mapNotNull { token ->
-        val word = token.trim(::isSelectionEdge)
-        word.takeIf { it.isNotEmpty() && it.any(Char::isLetterOrDigit) }
+/** One terminal question mark can be punctuation even inside quotes.
+ * Reject patterns before trimming can turn them into dictionary queries. */
+internal fun prepareSelection(raw: String): String? {
+    if (raw.isEmpty() || raw.length > MAX_RAW_SELECTION) return null
+    val text = buildString {
+        var space = false
+        for (ch in raw) {
+            if (ch.isWhitespace()) {
+                space = isNotEmpty()
+            } else {
+                if (space) append(' ')
+                append(ch)
+                space = false
+                if (length > 120) return null
+            }
+        }
     }
-    if (words.size !in 1..MAX_SELECTION_WORDS) return null
-    if (words.any { it.length > MAX_WORD_LENGTH }) return null
-    return SelectionRecoveryInput(cleaned = cleaned, words = words)
+    val end = text.indexOfLast { it !in "\"'”’)]}!»" }
+    val plain = if (end >= 0 && text[end] == '?') text.removeRange(end, end + 1) else text
+    return plain.takeIf { it.isNotEmpty() && !looksLikeNonLookup(it) && it.any(Char::isLetterOrDigit) }
+}
+
+internal fun parseSelectionRecoveryInput(raw: String): SelectionRecoveryInput? {
+    val text = prepareSelection(raw) ?: return null
+    if (text.length >= MAX_SELECTION_LENGTH) return null
+    val words = ArrayList<String>(MAX_SELECTION_WORDS)
+    var first = -1
+    var last = 0
+    forEachWord(text) { start, end ->
+        if (words.size == MAX_SELECTION_WORDS || end - start > MAX_WORD_LENGTH) return null
+        if (first == -1) first = start
+        last = end
+        words.add(text.substring(start, end))
+    }
+    if (words.none { it.any(Char::isLetter) }) return null
+    return SelectionRecoveryInput(text.substring(first, last), words)
 }
 
 /**
  * Resolves credible recovery candidates off the main thread for a failed short selection.
  * Never mutates history or app caches.
  */
-internal fun resolveSelectedSuggestions(lexicon: Lexicon, input: SelectionRecoveryInput): SelectedSuggestions {
-    if (looksLikeNonLookup(input.cleaned) || input.cleaned.length >= MAX_SELECTION_LENGTH) {
+internal fun resolveSelectedSuggestions(
+    lexicon: Lexicon, input: SelectionRecoveryInput, cancelled: () -> Boolean = { false },
+): SelectedSuggestions {
+    if (cancelled() || input.words.size !in 1..MAX_SELECTION_WORDS ||
+        looksLikeNonLookup(input.cleaned) || input.cleaned.length >= MAX_SELECTION_LENGTH
+    ) {
         return SelectedSuggestions()
     }
     val ordered = LinkedHashMap<String, Hit>()
 
     if (input.words.size == 1) {
-        if (input.cleaned.length > MAX_SCAN_LENGTH) return SelectedSuggestions()
+        if (input.cleaned.length !in 3..MAX_SCAN_LENGTH) return SelectedSuggestions()
         val found = lexicon.suggest(input.cleaned, limit = MAX_SELECTED_SUGGESTIONS)
+        if (cancelled() || !found.guess && input.cleaned.length < 4) return SelectedSuggestions()
         val credible = found.hits.filter { it.gloss.isNotBlank() }.take(MAX_SELECTED_SUGGESTIONS)
         if (credible.isEmpty()) return SelectedSuggestions()
         val heading = if (found.guess) "Did you mean:" else "Closest entries:"
@@ -101,8 +120,18 @@ internal fun resolveSelectedSuggestions(lexicon: Lexicon, input: SelectionRecove
     // Fast exact per-word lookup first (no dictionary scans).
     val validWords = ArrayList<String>(input.words.size)
     val seen = HashSet<String>(input.words.size * 2)
+    var from = 0
+    var allWordsValid = true
     for (token in input.words) {
-        val resolved = lexicon.resolve(token, maybeStart = true) ?: continue
+        if (cancelled()) return SelectedSuggestions()
+        val offset = input.cleaned.indexOf(token, from)
+        if (offset < 0) return SelectedSuggestions()
+        from = offset + token.length
+        val resolved = lexicon.resolve(token, maybeStart = startsSentence(input.cleaned, offset))
+        if (resolved == null) {
+            allWordsValid = false
+            continue
+        }
         if (seen.add(resolved)) validWords += resolved
     }
 
@@ -110,7 +139,7 @@ internal fun resolveSelectedSuggestions(lexicon: Lexicon, input: SelectionRecove
     val allowScan = input.cleaned.length <= MAX_SCAN_LENGTH
     var phraseGuess = false
     if (allowScan) {
-        val allWordsValid = validWords.size == input.words.size
+        if (cancelled()) return SelectedSuggestions()
         val phraseMatches = lexicon.suggest(input.cleaned, limit = 3)
         phraseGuess = phraseMatches.guess
         val keepPhrase = !phraseMatches.guess || !allWordsValid
@@ -126,6 +155,7 @@ internal fun resolveSelectedSuggestions(lexicon: Lexicon, input: SelectionRecove
     }
 
     if (validWords.isNotEmpty() && ordered.size < MAX_SELECTED_SUGGESTIONS) {
+        if (cancelled()) return SelectedSuggestions()
         val rows = lexicon.rows(validWords)
         val byWord = rows.associateBy { it.word }
         for (word in validWords) {
@@ -183,22 +213,26 @@ internal fun StorageIssueBanner(
 /** Compact list of credible fallback suggestions opened only on a deliberate tap. */
 @Composable
 internal fun SelectedSuggestionsView(
-    title: String,
+    query: String?,
     suggestions: SelectedSuggestions,
     onSelect: (String) -> Unit,
     modifier: Modifier = Modifier,
-    resolving: Boolean = false,
+    isSaved: (String) -> Boolean = { false },
 ) {
     val faint = MaterialTheme.colorScheme.onSurfaceVariant
     Column(modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
         Text(
-            title,
+            if (query != null) "No entry for “$query”" else "Nothing to look up",
             modifier = Modifier.semantics { heading() },
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
         )
         if (suggestions.hits.isEmpty()) {
-            if (!resolving) Text("Select a single word or a short phrase.", color = faint)
+            Text(
+                if (query == null) "Select a single word or a short phrase."
+                else "Check the spelling or select a different word.",
+                color = faint,
+            )
             return@Column
         }
         if (suggestions.heading.isNotEmpty()) {
@@ -218,12 +252,7 @@ internal fun SelectedSuggestionsView(
                 ) {
                     Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(
-                                hit.word,
-                                modifier = Modifier.alignByBaseline(),
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.SemiBold,
-                            )
+                            Headword(hit.word, 18.sp, isSaved(hit.word), Modifier.weight(1f, fill = false).alignByBaseline())
                             if (hit.pos.isNotEmpty()) {
                                 Text(
                                     hit.pos.substringBefore(','),

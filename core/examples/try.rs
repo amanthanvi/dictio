@@ -50,10 +50,32 @@ fn time(pack: &Pack, file: &File, len: usize) {
     };
     // Empty engine caches on every iteration. The operating system's file
     // cache can be warm. These are engine times, not app launch measurements.
-    report("new pack + first prefix", Box::new(|| {
-        let cold = Pack::open(file, 0, len).unwrap();
-        assert!(!cold.suggest("seren", 40).hits.is_empty());
-    }), 60);
+    let mut letters = ('a'..='z').cycle();
+    report(
+        "new pack + first letter",
+        Box::new(|| {
+            let cold = Pack::open(file, 0, len).unwrap();
+            let letter = letters.next().unwrap().to_string();
+            assert!(!cold.suggest(&letter, 40).hits.is_empty());
+        }),
+        26 * 4,
+    );
+    report(
+        "new pack + first prefix",
+        Box::new(|| {
+            let cold = Pack::open(file, 0, len).unwrap();
+            assert!(!cold.suggest("seren", 40).hits.is_empty());
+        }),
+        60,
+    );
+    report(
+        "new pack + first ending",
+        Box::new(|| {
+            let cold = Pack::open(file, 0, len).unwrap();
+            assert!(!cold.suggest("*ology", 40).hits.is_empty());
+        }),
+        30,
+    );
     pack.suggest("seren", 40);
     report("repeat same prefix", Box::new(|| { pack.suggest("seren", 40); }), 200);
     let typed: Vec<&str> = sample.iter().flat_map(|w| (1..=w.len()).map(move |i| &w[..i])).collect();
@@ -71,7 +93,20 @@ fn time(pack: &Pack, file: &File, len: usize) {
     let globs = ["c?t", "?????z", "b*k*r", "un*able"];
     let mut i = 0;
     report("a pattern", Box::new(|| { i += 1; pack.suggest(globs[i % globs.len()], 40); }), 40);
-    // The slowest searches: any word may match, and in the second set few common ones do.
+    let mixed = ["q*less", "psych*ology", "cat???", "c???t", "un*s", "????e"];
+    let mut i = 0;
+    report(
+        "mixed patterns",
+        Box::new(|| {
+            i += 1;
+            pack.suggest(mixed[i % mixed.len()], 40);
+        }),
+        60,
+    );
+    let tails = ["*a?a", "*z?ing", "*z??????????s", "*q??ed"];
+    let mut i = 0;
+    report("mixed endings", Box::new(|| { i += 1; pack.suggest(tails[i % tails.len()], 40); }), 40);
+    // The second set has few common matches.
     for (name, globs) in [("an ending", ["*ology", "*ness", "*ough"]), ("a rare ending", ["*zzle", "*phobia", "*mancy"])] {
         let mut i = 0;
         report(name, Box::new(|| { i += 1; pack.suggest(globs[i % globs.len()], 40); }), 30);

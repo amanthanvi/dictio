@@ -17,7 +17,7 @@ final class ReadingPerformanceTests: XCTestCase {
         measure(metrics: [XCTClockMetric()]) {
             for page in pages {
                 autoreleasepool {
-                    let article = EntryView(plan: EntryPlan.build(for: page), headingVisibility: { _ in }) { _, _ in }
+                    let article = EntryView(plan: EntryPlan.build(for: page), newSearch: {}, headingVisibility: { _ in }) { _, _ in }
                     let host = UIHostingController(rootView: article.environment(library))
                     host.view.frame = window.bounds
                     window.addSubview(host.view)

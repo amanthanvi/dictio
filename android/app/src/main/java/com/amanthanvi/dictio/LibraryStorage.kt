@@ -1,15 +1,14 @@
 package com.amanthanvi.dictio
 
-import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileNotFoundException
-import java.io.FileOutputStream
+import java.nio.ByteBuffer
 import java.io.IOException
 import java.nio.channels.FileChannel
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.LinkOption
-import java.nio.file.NoSuchFileException
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.util.concurrent.CompletableFuture
@@ -56,7 +55,6 @@ internal sealed interface StoreLoadResult<out T> {
 }
 
 internal interface LibraryStore {
-    val writeKeyPrefix: String
     fun loadSaved(): StoreLoadResult<List<String>>
     fun loadRecent(): StoreLoadResult<RecentSnapshot>
     @Throws(IOException::class)
@@ -248,9 +246,6 @@ internal object LibraryCodec {
  * Legacy v1 files and interrupted Android `AtomicFile` `.bak`/`.new` artifacts are handled cleanly.
  */
 internal class FileLibraryStore(private val folder: File) : LibraryStore {
-    override val writeKeyPrefix: String =
-        runCatching { folder.canonicalPath }.getOrElse { folder.absolutePath }
-
     private val savedPrimary = File(folder, SAVED_FILE_NAME)
     private val recentPrimary = File(folder, RECENT_FILE_NAME)
 
@@ -349,9 +344,11 @@ internal class FileLibraryStore(private val folder: File) : LibraryStore {
     ): StoreLoadResult<T> {
         val backup = readBackup(primary, decode)
         if (backup is BackupLookup.Valid) {
-            if (quarantinePrimary(primary)) {
-                restorePrimaryFromBackup(primary, backup.value, backup.source, encode)
+            if (!quarantinePrimary(primary)) {
+                // A readable backup does not authorize overwriting the original.
+                return StoreLoadResult.IoError(fallbackValue = backup.value)
             }
+            restorePrimaryFromBackup(primary, backup.value, backup.source, encode)
             return StoreLoadResult.Recovered(
                 value = backup.value,
                 source = backup.source,
@@ -409,13 +406,19 @@ internal class FileLibraryStore(private val folder: File) : LibraryStore {
     }
 
     private fun writeStore(primary: File, bytes: ByteArray) {
-        writeAtomically(primary, bytes)
-        // Update the independent last-known-good mirror after primary is durably in place.
-        ignoreErrors { writeAtomically(goodFile(primary), bytes) }
-        ignoreErrors {
-            val legacyBak = legacyBackupFile(primary)
-            if (legacyBak.exists()) legacyBak.delete()
+        val mirror = goodFile(primary)
+        val legacy = legacyBackupFile(primary)
+        writeAtomically(primary, bytes) {
+            if (primary == recentPrimary && primary.isFile) {
+                // Invalidate old history only after staging the new file. A
+                // crash before replacement leaves the old primary intact.
+                // A crash afterwards cannot resurrect erased words or undo Pause.
+                Files.deleteIfExists(mirror.toPath())
+                Files.deleteIfExists(legacy.toPath())
+            }
         }
+        ignoreErrors { writeAtomically(mirror, bytes) }
+        ignoreErrors { if (legacy.isFile) legacy.delete() }
     }
 
     private fun quarantinePrimary(primary: File): Boolean {
@@ -435,11 +438,12 @@ internal class FileLibraryStore(private val folder: File) : LibraryStore {
     private fun cleanupInterruptedTemps(primary: File) {
         if (!folder.isDirectory) return
         val tempPrefix = "${primary.name}.tmp."
+        val mirrorPrefix = "${primary.name}.good.tmp."
         ignoreErrors {
             val legacyNew = legacyNewFile(primary)
             if (legacyNew.isFile) legacyNew.delete()
             folder.listFiles()?.forEach { child ->
-                if (child.isFile && child.name.startsWith(tempPrefix)) {
+                if (child.isFile && (child.name.startsWith(tempPrefix) || child.name.startsWith(mirrorPrefix))) {
                     child.delete()
                 }
             }
@@ -449,26 +453,28 @@ internal class FileLibraryStore(private val folder: File) : LibraryStore {
     private fun readBytesBounded(file: File): ReadOutcome {
         val path = file.toPath()
         try {
-            if (Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) {
-                return ReadOutcome.IoError
+            if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
+                return if (Files.notExists(path, LinkOption.NOFOLLOW_LINKS)) ReadOutcome.Absent else ReadOutcome.IoError
             }
-            Files.newInputStream(path).use { input ->
-                val out = ByteArrayOutputStream()
-                val buffer = ByteArray(8 * 1024)
-                var total = 0
-                while (true) {
-                    val read = input.read(buffer)
-                    if (read < 0) break
-                    total += read
-                    if (total > MAX_LIBRARY_FILE_BYTES) return ReadOutcome.TooLarge
-                    out.write(buffer, 0, read)
+            FileInputStream(file).use { input ->
+                // Regular library files are atomically replaced, never
+                // extended in place. Read the open descriptor's exact size,
+                // with one bounded allocation. Treat a concurrent resize
+                // as an I/O failure instead of overwriting a partial read.
+                val size = input.channel.size()
+                if (size > MAX_LIBRARY_FILE_BYTES) return ReadOutcome.TooLarge
+                val bytes = ByteArray(size.toInt())
+                var offset = 0
+                while (offset < bytes.size) {
+                    val n = input.read(bytes, offset, bytes.size - offset)
+                    if (n <= 0) return ReadOutcome.IoError
+                    offset += n
                 }
-                return ReadOutcome.Bytes(out.toByteArray())
+                if (input.read() != -1) return ReadOutcome.IoError
+                return ReadOutcome.Bytes(bytes)
             }
-        } catch (_: NoSuchFileException) {
-            return if (Files.isSymbolicLink(path)) ReadOutcome.IoError else ReadOutcome.Absent
         } catch (_: FileNotFoundException) {
-            return if (Files.isSymbolicLink(path)) ReadOutcome.IoError else ReadOutcome.Absent
+            return if (Files.notExists(path, LinkOption.NOFOLLOW_LINKS)) ReadOutcome.Absent else ReadOutcome.IoError
         } catch (_: IOException) {
             return ReadOutcome.IoError
         } catch (_: SecurityException) {
@@ -483,7 +489,7 @@ internal class FileLibraryStore(private val folder: File) : LibraryStore {
         private val tempSequence = AtomicLong(0L)
 
         @Throws(IOException::class)
-        internal fun writeAtomically(target: File, bytes: ByteArray) {
+        internal fun writeAtomically(target: File, bytes: ByteArray, beforeReplace: () -> Unit = {}) {
             if (bytes.size > MAX_LIBRARY_FILE_BYTES) throw IOException("Library size limit exceeded")
             val dir = target.parentFile ?: throw IOException("Missing storage directory")
             if (!dir.exists() && !dir.mkdirs() && !dir.exists()) {
@@ -496,25 +502,26 @@ internal class FileLibraryStore(private val folder: File) : LibraryStore {
                 throw IOException("Storage target is a directory")
             }
             val tmp = File(dir, "${target.name}.tmp.${tempSequence.incrementAndGet()}")
+            var created = false
             try {
-                FileOutputStream(tmp).use { out ->
-                    out.write(bytes)
-                    out.flush()
-                    out.fd.sync()
+                FileChannel.open(tmp.toPath(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE).use { channel ->
+                    created = true
+                    val buffer = ByteBuffer.wrap(bytes)
+                    while (buffer.hasRemaining()) channel.write(buffer)
+                    channel.force(true)
                 }
+                beforeReplace()
                 moveAtomically(tmp, target)
                 syncDirectoryBestEffort(dir)
-            } catch (t: Throwable) {
-                ignoreErrors { if (tmp.exists()) tmp.delete() }
-                if (t is IOException) throw t
-                throw IOException("Atomic storage write failed", t)
+            } finally {
+                if (created) ignoreErrors { tmp.delete() }
             }
         }
 
         private inline fun ignoreErrors(block: () -> Unit) {
             try {
                 block()
-            } catch (_: Throwable) {
+            } catch (_: Exception) {
                 // Best-effort secondary cleanup or mirror update.
             }
         }
@@ -549,93 +556,103 @@ internal class FileLibraryStore(private val folder: File) : LibraryStore {
  * Guarantees that older snapshots never overwrite newer snapshots and waiters always resolve.
  */
 internal object LibraryWriteQueue {
-    private class PendingWrite(
-        val instanceId: Long,
-        val generation: Long,
-        val perform: () -> Unit,
-        val onSuccess: () -> Unit,
-        val onFailure: (IOException) -> Unit,
-        val waiters: MutableList<CompletableFuture<Boolean>>,
-    )
-
-    private val instanceIds = AtomicLong(0L)
     private val executor = Executors.newSingleThreadExecutor { task ->
         Thread(task, "dictio-library")
     }
     private val lock = Any()
-    private val pending = mutableMapOf<String, PendingWrite>()
+    private var activeTasks = 0
 
-    fun nextInstanceId(): Long = instanceIds.incrementAndGet()
+    fun initialize(load: () -> Unit) = synchronized(lock) {
+        schedule(load)
+    }
 
-    fun enqueue(
-        key: String,
-        instanceId: Long,
-        generation: Long,
-        perform: () -> Unit,
-        onSuccess: () -> Unit,
-        onFailure: (IOException) -> Unit,
-        waiter: CompletableFuture<Boolean>? = null,
-    ) {
-        val waiters = mutableListOf<CompletableFuture<Boolean>>()
-        if (waiter != null) waiters += waiter
-        val next = PendingWrite(instanceId, generation, perform, onSuccess, onFailure, waiters)
-        synchronized(lock) {
-            val existing = pending[key]
-            if (existing != null) {
-                if (instanceId == existing.instanceId && generation < existing.generation) {
-                    waiter?.complete(false)
-                    return
-                }
-                next.waiters.addAll(0, existing.waiters)
-                pending[key] = next
-                return
+    private fun schedule(work: () -> Unit) {
+        activeTasks++
+        executor.execute {
+            try {
+                work()
+            } finally {
+                synchronized(lock) { activeTasks-- }
             }
-            pending[key] = next
-            executor.execute { drainOne(key) }
         }
     }
 
-    private fun drainOne(key: String) {
-        val task = synchronized(lock) { pending.remove(key) } ?: return
-        try {
-            task.perform()
-            task.onSuccess()
-            for (waiter in task.waiters) waiter.complete(true)
-        } catch (e: IOException) {
-            val forwarded = synchronized(lock) {
-                val newer = pending[key]
-                if (newer != null) {
-                    newer.waiters.addAll(0, task.waiters)
-                    true
-                } else {
-                    false
+    private class PendingWrite(
+        val perform: () -> Unit,
+        val onSuccess: () -> Unit,
+        val onFailure: () -> Boolean,
+        val waiters: MutableList<CompletableFuture<Boolean>>,
+    )
+
+    // Each library owns a stream per file. Pending writes can only replace
+    // snapshots from that same owner. No global map retains paths or owners.
+    class Stream(private val onCallbackError: () -> Unit = {}) {
+        private var latest = -1L
+        private var pending: PendingWrite? = null
+
+        fun enqueue(
+            generation: Long,
+            perform: () -> Unit,
+            onSuccess: () -> Unit,
+            onFailure: () -> Boolean,
+            waiter: CompletableFuture<Boolean>? = null,
+        ) {
+            synchronized(lock) {
+                if (generation < latest) {
+                    waiter?.complete(false)
+                    return
                 }
+                latest = generation
+                val previous = pending
+                val waiters = previous?.waiters ?: mutableListOf()
+                if (waiter != null) waiters += waiter
+                pending = PendingWrite(perform, onSuccess, onFailure, waiters)
+                if (previous == null) schedule { drainOne() }
             }
-            task.onFailure(e)
-            if (!forwarded) {
-                for (waiter in task.waiters) waiter.complete(false)
-            }
-        } catch (t: Throwable) {
-            val failure = IOException("Storage write failed", t)
-            val forwarded = synchronized(lock) {
-                val newer = pending[key]
-                if (newer != null) {
-                    newer.waiters.addAll(0, task.waiters)
-                    true
-                } else {
-                    false
+        }
+
+        private fun drainOne() {
+            val task = synchronized(lock) { checkNotNull(pending).also { pending = null } }
+            try {
+                task.perform()
+            } catch (error: Throwable) {
+                // The owner decides rollback under its state lock. A later
+                // write carries these waiters only when it built on this edit.
+                var rolledBack = true
+                try {
+                    rolledBack = task.onFailure()
+                } catch (_: Exception) {
+                    // A failed rollback cannot vouch for a newer snapshot.
+                    // Fail these waiters even if another write is queued.
+                    onCallbackError()
+                } finally {
+                    val forwarded = !rolledBack && synchronized(lock) {
+                        pending?.also { it.waiters.addAll(0, task.waiters) } != null
+                    }
+                    if (!forwarded) task.waiters.forEach { it.complete(false) }
                 }
+                if (error !is Exception && error !is OutOfMemoryError) throw error
+                return
             }
-            task.onFailure(failure)
-            if (!forwarded) {
-                for (waiter in task.waiters) waiter.complete(false)
+            try {
+                task.onSuccess()
+            } catch (_: Exception) {
+                // The atomic write already succeeded. Report the stale UI
+                // separately without telling an importer to retry the write.
+                onCallbackError()
+            } finally {
+                task.waiters.forEach { it.complete(true) }
             }
         }
     }
 
     fun flush() {
+        if (synchronized(lock) { activeTasks == 0 }) return
         try {
+            // Startup can enqueue a seed or a deferred tap after the first
+            // barrier. A second fence covers them without chasing later edits.
             executor.submit {}.get()
+            if (synchronized(lock) { activeTasks > 0 }) executor.submit {}.get()
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
         } catch (_: ExecutionException) {

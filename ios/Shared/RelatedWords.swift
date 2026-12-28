@@ -2,17 +2,30 @@ import CoreText
 import SwiftUI
 import UIKit
 
+/// Expanding an earlier meaning can move a later group between the opening
+/// text and the lazy stack. Its expansion belongs to the article either way.
+@MainActor @Observable
+final class ExpandedRelatedWords {
+    struct Group: Hashable {
+        let block: Int
+        let title: String
+    }
+    var groups: Set<Group> = []
+}
+
 /// A run of related words, each of which opens its entry.
 struct RelatedWords: View {
+    @Environment(ExpandedRelatedWords.self) private var expanded
+    let block: Int
     var title: String
     var words: [String]
     var open: (String) -> Void
-    @State private var expanded = false
 
     private static let shown = 8
 
     var body: some View {
-        let hidden = expanded ? 0 : max(0, words.count - Self.shown - 1)
+        let group = ExpandedRelatedWords.Group(block: block, title: title)
+        let hidden = words.count <= Self.shown + 1 || expanded.groups.contains(group) ? 0 : words.count - Self.shown
         let visible = hidden == 0 ? words : Array(words.prefix(words.count - hidden))
         RelatedWordsRepresentable(
             title: title,
@@ -20,17 +33,12 @@ struct RelatedWords: View {
             allWords: words,
             hiddenCount: hidden,
             open: open,
-            expand: { expanded = true }
+            expand: { expanded.groups.insert(group) }
         )
     }
 }
 
 private struct RelatedWordsRepresentable: UIViewRepresentable {
-    @Environment(\.fontResolutionContext) private var fontContext
-    @Environment(\.layoutDirection) private var layoutDirection
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
-
     let title: String
     let words: [String]
     let allWords: [String]
@@ -43,8 +51,8 @@ private struct RelatedWordsRepresentable: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: RelatedWordsView, context: Context) {
-        let titleFont = Font.subheadline.resolve(in: fontContext).ctFont
-        let wordFont = Font.subheadline.weight(.semibold).resolve(in: fontContext).ctFont
+        let titleFont = Font.subheadline.resolve(in: context.environment.fontResolutionContext).ctFont
+        let wordFont = Font.subheadline.weight(.semibold).resolve(in: context.environment.fontResolutionContext).ctFont
         uiView.allWordsForCopy = allWords
         uiView.update(
             title: title,
@@ -52,9 +60,9 @@ private struct RelatedWordsRepresentable: UIViewRepresentable {
             hiddenCount: hiddenCount,
             titleFont: titleFont,
             wordFont: wordFont,
-            rtl: layoutDirection == .rightToLeft,
-            dark: colorScheme == .dark,
-            highContrast: colorSchemeContrast == .increased,
+            rtl: context.environment.layoutDirection == .rightToLeft,
+            dark: context.environment.colorScheme == .dark,
+            highContrast: context.environment.colorSchemeContrast == .increased,
             open: open,
             expand: expand
         )
@@ -115,16 +123,34 @@ struct RelatedChipLayout {
     let rtl: Bool
     let chips: [PlacedChip]
 
+    /// Only adjacent words on the same baseline share a separator. The
+    /// dot is ink, never a separate VoiceOver item or a trailing fragment.
+    func separator(before index: Int) -> CGPoint? {
+        guard index > 0, index < chips.count else { return nil }
+        let previous = chips[index - 1]
+        let current = chips[index]
+        guard case .word = previous.kind, case .word = current.kind,
+              previous.rect.minY == current.rect.minY else { return nil }
+        return CGPoint(
+            x: rtl ? current.rect.maxX + Self.spacing / 2 : current.rect.minX - Self.spacing / 2,
+            y: current.rect.midY
+        )
+    }
+
     static func measureItems(title: String, words: [String], hiddenCount: Int, titleFont: CTFont, wordFont: CTFont) -> [MeasuredItem] {
         var items: [MeasuredItem] = []
         items.reserveCapacity(words.count + (hiddenCount > 0 ? 2 : 1))
+        let titleAttributes = [
+            kCTFontAttributeName: titleFont,
+            kCTForegroundColorFromContextAttributeName: kCFBooleanTrue as Any,
+        ] as CFDictionary
+        let wordAttributes = [
+            kCTFontAttributeName: wordFont,
+            kCTForegroundColorFromContextAttributeName: kCFBooleanTrue as Any,
+        ] as CFDictionary
 
-        func make(_ kind: Kind, _ text: String, font: CTFont, faint: Bool) -> MeasuredItem {
-            let attr = CFAttributedStringCreateMutable(nil, 0)!
-            CFAttributedStringReplaceString(attr, CFRange(location: 0, length: 0), text as CFString)
-            let range = CFRange(location: 0, length: CFAttributedStringGetLength(attr))
-            CFAttributedStringSetAttribute(attr, range, kCTFontAttributeName, font)
-            CFAttributedStringSetAttribute(attr, range, kCTForegroundColorFromContextAttributeName, kCFBooleanTrue)
+        func make(_ kind: Kind, _ text: String, font: CTFont, faint: Bool, attributes: CFDictionary) -> MeasuredItem {
+            let attr = CFAttributedStringCreate(nil, text as CFString, attributes)!
             let line = CTLineCreateWithAttributedString(attr)
             var ascent: CGFloat = 0
             var descent: CGFloat = 0
@@ -144,13 +170,13 @@ struct RelatedChipLayout {
         }
 
         if !title.isEmpty {
-            items.append(make(.title, title, font: titleFont, faint: true))
+            items.append(make(.title, title, font: titleFont, faint: true, attributes: titleAttributes))
         }
         for word in words {
-            items.append(make(.word(word), word, font: wordFont, faint: false))
+            items.append(make(.word(word), word, font: wordFont, faint: false, attributes: wordAttributes))
         }
         if hiddenCount > 0 {
-            items.append(make(.more(hiddenCount), "+\(hiddenCount)", font: wordFont, faint: true))
+            items.append(make(.more(hiddenCount), "+\(hiddenCount)", font: wordFont, faint: true, attributes: wordAttributes))
         }
         return items
     }
@@ -166,8 +192,10 @@ struct RelatedChipLayout {
         var rowStartIndices: [Int] = [0]
         var placed: [PlacedChip] = []
         placed.reserveCapacity(items.count)
+        var cachedWrapFont: CTFont?
+        var cachedWrapAttributes: CFDictionary?
 
-        for item in items {
+        for (index, item) in items.enumerated() {
             let chipWidth: CGFloat
             let chipHeight: CGFloat
             let wrappedLines: [ProseLayout.LineInfo]
@@ -180,22 +208,27 @@ struct RelatedChipLayout {
                 wrappedLines = []
             } else {
                 // Multi-word related phrases at large Dynamic Type wrap cleanly within the row.
-                let attr = CFAttributedStringCreateMutable(nil, 0)!
-                CFAttributedStringReplaceString(attr, CFRange(location: 0, length: 0), item.text as CFString)
-                let len = CFAttributedStringGetLength(attr)
-                let fullRange = CFRange(location: 0, length: len)
-                CFAttributedStringSetAttribute(attr, fullRange, kCTFontAttributeName, item.font)
-                CFAttributedStringSetAttribute(attr, fullRange, kCTForegroundColorFromContextAttributeName, kCFBooleanTrue)
-                CFAttributedStringSetAttribute(attr, fullRange, kCTParagraphStyleAttributeName, ProseLayout.makeParagraphStyle(rtl: rtl))
-                let fs = CTFramesetterCreateWithAttributedString(attr)
-                let wrapped = ProseLayout.build(framesetter: fs, fullLength: len, font: item.font, width: safeWidth)
-                chipWidth = wrapped.size.width
-                chipHeight = wrapped.size.height + verticalPadding * 2
+                let wrapped = wrappedChip(
+                    for: item,
+                    width: safeWidth,
+                    rtl: rtl,
+                    cachedFont: &cachedWrapFont,
+                    cachedAttributes: &cachedWrapAttributes
+                )
+                chipWidth = wrapped.width
+                chipHeight = wrapped.height
                 singleLine = nil
                 wrappedLines = wrapped.lines
             }
 
-            if x > 0, x + chipWidth > safeWidth {
+            // Keep the expansion count with the last word when the pair
+            // fits together on a fresh line, including in right-to-left text.
+            var needed = chipWidth
+            if index + 1 < items.count, case .more = items[index + 1].kind {
+                let pair = chipWidth + spacing + items[index + 1].singleWidth
+                if pair <= safeWidth { needed = pair }
+            }
+            if x > 0, x + needed > safeWidth {
                 x = 0
                 y += lineHeight
                 lineHeight = 0
@@ -254,6 +287,28 @@ struct RelatedChipLayout {
         )
     }
 
+    private static func wrappedChip(
+        for item: MeasuredItem,
+        width: CGFloat,
+        rtl: Bool,
+        cachedFont: inout CTFont?,
+        cachedAttributes: inout CFDictionary?
+    ) -> (width: CGFloat, height: CGFloat, lines: [ProseLayout.LineInfo]) {
+        if cachedFont.map({ CFEqual($0, item.font) }) != true {
+            cachedFont = item.font
+            cachedAttributes = [
+                kCTFontAttributeName: item.font,
+                kCTForegroundColorFromContextAttributeName: kCFBooleanTrue as Any,
+                kCTParagraphStyleAttributeName: ProseLayout.makeParagraphStyle(rtl: rtl),
+            ] as CFDictionary
+        }
+        let attr = CFAttributedStringCreate(nil, item.text as CFString, cachedAttributes!)!
+        let len = CFAttributedStringGetLength(attr)
+        let fs = CTFramesetterCreateWithAttributedString(attr)
+        let wrapped = ProseLayout.build(framesetter: fs, fullLength: len, font: item.font, width: width)
+        return (wrapped.size.width, wrapped.size.height + verticalPadding * 2, wrapped.lines)
+    }
+
     func matches(width: CGFloat) -> Bool {
         if !rtl {
             return width >= contentWidth - 0.5 && (rowCount <= 1 || width <= proposedWidth + 0.5)
@@ -289,7 +344,13 @@ final class RelatedWordsView: UIView, UIContentSizeCategoryAdjusting, UIContextM
     var allWordsForCopy: [String]? {
         didSet {
             if allWordsForCopy != oldValue {
+                let hadCopy = !(oldValue ?? words).isEmpty
+                let hasCopy = !(allWordsForCopy ?? words).isEmpty
                 cachedAccessibilityElements = nil
+                cachedCopyAllJoined = nil
+                if hadCopy != hasCopy {
+                    syncContextMenuInteraction()
+                }
             }
         }
     }
@@ -309,10 +370,20 @@ final class RelatedWordsView: UIView, UIContentSizeCategoryAdjusting, UIContextM
     private(set) var currentLayout: RelatedChipLayout?
     private var pressedIndex: Int?
     private var cachedAccessibilityElements: [UIAccessibilityElement]?
+    private var cachedCopyAllJoined: String?
     private var contextMenuInteraction: UIContextMenuInteraction?
 
     private var effectiveCopyWords: [String] {
         allWordsForCopy ?? words
+    }
+
+    private func allWordsJoinedIfNeeded() -> String? {
+        let fullWords = effectiveCopyWords
+        guard fullWords.count > 1 else { return nil }
+        if let cachedCopyAllJoined { return cachedCopyAllJoined }
+        let joined = fullWords.joined(separator: ", ")
+        cachedCopyAllJoined = joined
+        return joined
     }
 
     private(set) lazy var tapRecognizer: UITapGestureRecognizer = {
@@ -382,6 +453,7 @@ final class RelatedWordsView: UIView, UIContentSizeCategoryAdjusting, UIContextM
             currentLayout = nil
             pressedIndex = nil
             cachedAccessibilityElements = nil
+            cachedCopyAllJoined = nil
             syncContextMenuInteraction()
             setNeedsDisplay()
             return
@@ -438,14 +510,19 @@ final class RelatedWordsView: UIView, UIContentSizeCategoryAdjusting, UIContextM
         _ = measure(width: bounds.width)
         guard let layout = currentLayout else { return }
 
-        let traits = ColorTraits.collection(dark: dark, highContrast: highContrast)
-        let primary = UIColor.label.resolvedColor(with: traits).cgColor
-        let quiet = UIColor(Color.quiet).resolvedColor(with: traits).cgColor
+        let ink = ColorTraits.ink(dark: dark, highContrast: highContrast)
+        let primary = ink.primary
+        let quiet = ink.quiet
 
         ctx.saveGState()
         ctx.textMatrix = .identity
         ctx.scaleBy(x: 1, y: -1)
         for (i, chip) in layout.chips.enumerated() {
+            if let dot = layout.separator(before: i) {
+                ctx.setFillColor(quiet)
+                ctx.setAlpha(1)
+                ctx.fillEllipse(in: CGRect(x: dot.x - 1.1, y: -dot.y - 1.1, width: 2.2, height: 2.2))
+            }
             ctx.setAlpha(i == pressedIndex ? 0.4 : 1.0)
             ctx.setFillColor(chip.faint ? quiet : primary)
             if let line = chip.singleLine {
@@ -546,11 +623,11 @@ final class RelatedWordsView: UIView, UIContentSizeCategoryAdjusting, UIContextM
                         announcement: "Copied \(word)"
                     ),
                 ]
-                if fullWords.count > 1 {
+                if let allJoined = allWordsJoinedIfNeeded() {
                     actions.append(
                         ProseCopyAction(
                             title: "Copy all",
-                            text: fullWords.joined(separator: ", "),
+                            text: allJoined,
                             announcement: "Copied all"
                         )
                     )
@@ -564,9 +641,11 @@ final class RelatedWordsView: UIView, UIContentSizeCategoryAdjusting, UIContextM
         if let titleIndex = layout.chips.firstIndex(where: { $0.kind == .title }) {
             let hitRect = layout.chips[titleIndex].rect.insetBy(dx: -RelatedChipLayout.hitInset, dy: -RelatedChipLayout.hitInset)
             if hitRect.contains(point) {
-                let action = fullWords.count == 1
-                    ? ProseCopyAction(title: "Copy “\(fullWords[0])”", text: fullWords[0], announcement: "Copied \(fullWords[0])")
-                    : ProseCopyAction(title: "Copy all", text: fullWords.joined(separator: ", "), announcement: "Copied all")
+                let action = if let allJoined = allWordsJoinedIfNeeded() {
+                    ProseCopyAction(title: "Copy all", text: allJoined, announcement: "Copied all")
+                } else {
+                    ProseCopyAction(title: "Copy “\(fullWords[0])”", text: fullWords[0], announcement: "Copied \(fullWords[0])")
+                }
                 return (titleIndex, [action])
             }
         }
@@ -641,8 +720,7 @@ final class RelatedWordsView: UIView, UIContentSizeCategoryAdjusting, UIContextM
             }
             guard let layout = currentLayout else { return [] }
             let groupTitle = title
-            let fullWords = effectiveCopyWords
-            let allJoined = fullWords.count > 1 ? fullWords.joined(separator: ", ") : nil
+            let allJoined = allWordsJoinedIfNeeded()
             var elements: [UIAccessibilityElement] = []
             elements.reserveCapacity(layout.chips.count)
             for chip in layout.chips where chip.kind.isInteractive {

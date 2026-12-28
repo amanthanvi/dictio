@@ -3,6 +3,7 @@ package com.amanthanvi.dictio
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -52,7 +53,7 @@ fun AboutScreen(back: () -> Unit) {
             TopAppBar({ Text("About Dictio", Modifier.semantics { heading() }) }, navigationIcon = { IconButton(back) { Icon(Icons.Back, "Back") } })
         },
     ) { inner ->
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(inner), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(Modifier.fillMaxWidth().padding(inner).verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
             Column(Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 32.dp)) {
                 Section("Dictionary")
                 Fact("Words and phrases", "%,d".format(edition.headwords))
@@ -71,12 +72,12 @@ fun AboutScreen(back: () -> Unit) {
                 }
                 if (privacy) {
                     Row(
-                        Modifier.fillMaxWidth().toggleable(library.recordsRecent, role = Role.Switch, onValueChange = library::keepRecent)
+                        Modifier.fillMaxWidth().toggleable(library.recordsRecent, enabled = library.ready, role = Role.Switch, onValueChange = library::keepRecent)
                             .defaultMinSize(minHeight = 56.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text("Keep recent words", Modifier.weight(1f))
-                        Switch(library.recordsRecent, null)
+                        Switch(library.recordsRecent, null, enabled = library.ready)
                     }
                     Prose("Recent keeps the last 200 words you open on this device. Tap Clear in Recent to erase them. Only saved words go into device backups.")
                     Prose("Dictio has no network permission, account, ads or analytics. Links open in your browser when you tap them.")
@@ -111,11 +112,13 @@ private fun Section(title: String) = Text(
 private fun Prose(text: String) = Text(text, Modifier.padding(bottom = 12.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
 @Composable
-private fun Fact(name: String, value: String) = Row(
-    Modifier.fillMaxWidth().padding(vertical = 8.dp).semantics(mergeDescendants = true) {}, Arrangement.SpaceBetween,
+private fun Fact(name: String, value: String) = FlowRow(
+    Modifier.fillMaxWidth().padding(vertical = 8.dp).semantics(mergeDescendants = true) {},
+    horizontalArrangement = Arrangement.SpaceBetween,
+    verticalArrangement = Arrangement.spacedBy(4.dp),
 ) {
-    Text(name)
-    Text(value, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Text(name, Modifier.padding(end = 12.dp).alignByBaseline())
+    Text(value, Modifier.alignByBaseline(), color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 @Composable

@@ -178,7 +178,9 @@ final class EntrySpeaker {
     @ObservationIgnored private var cachedVoice: AVSpeechSynthesisVoice?
     @ObservationIgnored private var probeTask: Task<AVSpeechSynthesisVoice?, Never>?
     @ObservationIgnored private var activeOwner: UUID?
+    @ObservationIgnored private var pending: Task<Void, Never>?
     @ObservationIgnored private var voiceChangeObserver: NSObjectProtocol?
+    @ObservationIgnored private let discover: @Sendable () async -> AVSpeechSynthesisVoice?
 
     @ObservationIgnored private static let worker = DispatchQueue(label: "Dictio.speech", qos: .userInitiated)
     @ObservationIgnored private let engine = SynthesizerBox()
@@ -187,7 +189,12 @@ final class EntrySpeaker {
         var synthesizer: AVSpeechSynthesizer?
     }
 
-    private init() {
+    init(discover: @escaping @Sendable () async -> AVSpeechSynthesisVoice?) {
+        self.discover = discover
+    }
+
+    private convenience init() {
+        self.init(discover: Self.discoverVoice)
         voiceChangeObserver = NotificationCenter.default.addObserver(
             forName: AVSpeechSynthesizer.availableVoicesDidChangeNotification,
             object: nil,
@@ -204,40 +211,43 @@ final class EntrySpeaker {
         startProbe()
     }
 
-    /// Speaks `word` using the resolved offline English voice. Returns `false` if no voice is available.
+    /// Claim the tap synchronously. A page can disappear before voice discovery
+    /// finishes, and several taps can be waiting on the same probe.
     @discardableResult
-    func speak(_ word: String, owner: UUID) async -> Bool {
-        let trimmed = word.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return false }
-
-        var resolved = cachedVoice
-        if resolved == nil {
-            if let inFlight = probeTask {
-                resolved = await inFlight.value
-            } else if availability != .unavailable {
-                resolved = await startProbe().value
+    func request(_ word: String, owner: UUID, onUnavailable: @escaping @MainActor () -> Void) -> Task<Void, Never> {
+        if let activeOwner { stopIfOwned(by: activeOwner) }
+        activeOwner = owner
+        let task = Task {
+            guard !Task.isCancelled else { return }
+            let voice = await installedVoice()
+            guard !Task.isCancelled else { return }
+            pending = nil
+            guard let voice else {
+                activeOwner = nil
+                onUnavailable()
+                return
             }
+            play(word.trimmingCharacters(in: .whitespacesAndNewlines), voice: voice)
         }
+        pending = task
+        return task
+    }
 
-        // Re-verify the cached voice is still installed on device; re-resolve once if it was removed.
-        if let candidate = resolved {
+    private func installedVoice() async -> AVSpeechSynthesisVoice? {
+        if let candidate = cachedVoice {
             let verified = await Self.verifyInstalled(candidate)
-            if verified == nil {
+            guard !Task.isCancelled else { return nil }
+            if let verified { return verified }
+            if cachedVoice === candidate {
                 cachedVoice = nil
                 availability = .unknown
-                resolved = await startProbe().value
-            } else {
-                resolved = verified
             }
         }
+        guard availability != .unavailable else { return nil }
+        return await (probeTask ?? startProbe()).value
+    }
 
-        guard let voice = resolved else {
-            availability = .unavailable
-            AccessibilityNotification.Announcement("Speech voice is unavailable").post()
-            return false
-        }
-
-        activeOwner = owner
+    private func play(_ word: String, voice: AVSpeechSynthesisVoice) {
         let box = engine
         Self.worker.async {
             let synthesizer = box.synthesizer ?? {
@@ -248,17 +258,20 @@ final class EntrySpeaker {
                 box.synthesizer = created
                 return created
             }()
-            let utterance = AVSpeechUtterance(string: trimmed)
+            let utterance = AVSpeechUtterance(string: word)
             utterance.voice = voice
-            synthesizer.stopSpeaking(at: .immediate)
             synthesizer.speak(utterance)
         }
-        return true
     }
 
     func stopIfOwned(by owner: UUID) {
         guard activeOwner == owner else { return }
         activeOwner = nil
+        if let pending {
+            pending.cancel()
+            self.pending = nil
+            return
+        }
         let box = engine
         Self.worker.async {
             box.synthesizer?.stopSpeaking(at: .immediate)
@@ -266,6 +279,7 @@ final class EntrySpeaker {
     }
 
     private func invalidateVoiceCache() {
+        if pending != nil, let activeOwner { stopIfOwned(by: activeOwner) }
         probeTask?.cancel()
         probeTask = nil
         cachedVoice = nil
@@ -275,7 +289,7 @@ final class EntrySpeaker {
     @discardableResult
     private func startProbe() -> Task<AVSpeechSynthesisVoice?, Never> {
         let task: Task<AVSpeechSynthesisVoice?, Never> = Task {
-            let voice = await Self.discoverVoice()
+            let voice = await discover()
             guard !Task.isCancelled else { return nil }
             self.cachedVoice = voice
             self.availability = voice != nil ? .ready : .unavailable

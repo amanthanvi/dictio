@@ -58,7 +58,16 @@ class SelectedReaderUnitTest {
         assertNull(parseSelectionRecoveryInput("..."))
         assertNull(parseSelectionRecoveryInput("*ology"))
         assertNull(parseSelectionRecoveryInput("c?t"))
-        assertNull(parseSelectionRecoveryInput("word?"))
+        assertNull(parseSelectionRecoveryInput("word??"))
+        assertEquals("word", parseSelectionRecoveryInput("“word?”")?.cleaned)
+        assertEquals("word", parseSelectionRecoveryInput("(word?!)")?.cleaned)
+        assertNull(parseSelectionRecoveryInput("“www.example.com?”"))
+        assertNull(parseSelectionRecoveryInput("user@host"))
+        assertNull(parseSelectionRecoveryInput("path/to/file"))
+        assertNull(parseSelectionRecoveryInput("12345"))
+        assertNull(prepareSelection("x".repeat(1025)))
+        assertNull(prepareSelection("c?t?"))
+        assertEquals("take off", prepareSelection("  take\u00a0 \n off? "))
         assertNull(parseSelectionRecoveryInput("https://example.com"))
         assertNull(parseSelectionRecoveryInput("www.example.com"))
         assertNull(parseSelectionRecoveryInput("user@example.com"))
@@ -69,7 +78,8 @@ class SelectedReaderUnitTest {
 
     @Test
     fun resolveSelectedSuggestionsHandlesTyposPhrasesAndNonScans() {
-        val typoInput = parseSelectionRecoveryInput("acommodatoin")!!
+        val typoInput = parseSelectionRecoveryInput("“acommodatoin?”")!!
+        assertTrue(resolveSelectedSuggestions(lexicon, typoInput) { true }.hits.isEmpty())
         val typo = resolveSelectedSuggestions(lexicon, typoInput)
         assertEquals("Did you mean:", typo.heading)
         assertEquals("accommodation", typo.hits.first().word)
@@ -360,6 +370,23 @@ class SelectedLookupFlowTest {
     @get:Rule val app = createEmptyComposeRule()
 
     @Test
+    fun unmatchedWordOffersSpellingHelpWithoutRecording() {
+        val library = targetContext.library
+        val before = app.runOnIdle { library.recent.toList() }
+        val intent = Intent(targetContext, LookupActivity::class.java)
+            .setAction(Intent.ACTION_SEND)
+            .setType("text/plain")
+            .putExtra(Intent.EXTRA_TEXT, "“zzzzqqqq?”")
+        ActivityScenario.launch<LookupActivity>(intent).use {
+            app.waitUntil(5_000) {
+                app.onAllNodesWithText("No entry for “zzzzqqqq”").fetchSemanticsNodes().isNotEmpty()
+            }
+            app.onNodeWithText("Check the spelling or select a different word.").assertExists()
+            app.runOnIdle { assertEquals(before, library.recent) }
+        }
+    }
+
+    @Test
     fun failedSelectionSuggestsWithoutRecordingAndOpensOnDeliberateTap() {
         val library = targetContext.library
         app.runOnIdle {
@@ -370,7 +397,7 @@ class SelectedLookupFlowTest {
         val intent = Intent(targetContext, LookupActivity::class.java)
             .setAction(Intent.ACTION_PROCESS_TEXT)
             .setType("text/plain")
-            .putExtra(Intent.EXTRA_PROCESS_TEXT, "acommodatoin")
+            .putExtra(Intent.EXTRA_PROCESS_TEXT, "“acommodatoin?”")
         ActivityScenario.launch<LookupActivity>(intent).use {
             app.waitUntil(5_000) {
                 app.onAllNodes(hasText("accommodation", substring = true) and hasClickAction())
@@ -393,6 +420,29 @@ class SelectedLookupFlowTest {
     }
 
     @Test
+    fun quotedQuestionOpensExactlyOnceThroughSendAndSurvivesRecreation() {
+        val library = targetContext.library
+        app.runOnIdle {
+            library.keepRecent(true)
+            library.removeRecent("serene")
+        }
+        val intent = Intent(targetContext, LookupActivity::class.java)
+            .setAction(Intent.ACTION_SEND)
+            .setType("text/plain")
+            .putExtra(Intent.EXTRA_TEXT, "“serene?”")
+        ActivityScenario.launch<LookupActivity>(intent).use { scenario ->
+            repeat(2) { step ->
+                app.waitUntil(5_000) {
+                    app.onAllNodesWithContentDescription("Close").fetchSemanticsNodes().isNotEmpty()
+                }
+                app.onAllNodesWithText("serene").onFirst().assertExists()
+                app.runOnIdle { assertEquals("serene", library.recent.firstOrNull()) }
+                if (step == 0) scenario.recreate()
+            }
+        }
+    }
+
+    @Test
     fun deliberateTapRespectsPausedHistoryAndWildcardsSkipScan() {
         val library = targetContext.library
         app.runOnIdle {
@@ -403,7 +453,7 @@ class SelectedLookupFlowTest {
             val typoIntent = Intent(targetContext, LookupActivity::class.java)
                 .setAction(Intent.ACTION_PROCESS_TEXT)
                 .setType("text/plain")
-                .putExtra(Intent.EXTRA_PROCESS_TEXT, "acommodatoin")
+                .putExtra(Intent.EXTRA_PROCESS_TEXT, "“acommodatoin?”")
             ActivityScenario.launch<LookupActivity>(typoIntent).use {
                 app.waitUntil(5_000) {
                     app.onAllNodes(hasText("accommodation", substring = true) and hasClickAction())

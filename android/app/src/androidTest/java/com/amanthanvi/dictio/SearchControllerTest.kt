@@ -24,7 +24,9 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class SearchControllerTest {
     /** A native call already in progress can return even after its job was cancelled. */
-    private class Session(scope: CoroutineScope, slots: Int = 2, cancellable: Boolean = false) {
+    private class Session(
+        scope: CoroutineScope, slots: Int = 2, cancellable: Boolean = false, maxPatterns: Int = slots,
+    ) {
         private val replies = mutableListOf<CompletableDeferred<Suggestions>>()
         val started = mutableListOf<String>()
         val opened = mutableListOf<String>()
@@ -40,9 +42,15 @@ class SearchControllerTest {
             onOpen = { opened += it },
             onResult = { emitted += it },
             maxInFlight = slots,
+            maxPatterns = maxPatterns,
         )
 
         fun type(vararg edits: String) = edits.forEach(search::onQueryChanged)
+
+        fun dispose() {
+            search.dispose()
+            replies.forEach { it.complete(Suggestions(emptyList())) }
+        }
 
         fun finish(index: Int, vararg words: String) {
             replies[index].complete(Suggestions(words.map { Hit(it) }))
@@ -56,7 +64,33 @@ class SearchControllerTest {
     }
 
     private fun session(slots: Int = 2, test: Session.() -> Unit) =
-        runTest(UnconfinedTestDispatcher()) { Session(this, slots).test() }
+        runTest(UnconfinedTestDispatcher()) {
+            val session = Session(this, slots)
+            try {
+                session.test()
+            } finally {
+                // Release even non-cancellable native-call stand-ins on assertion failure.
+                session.dispose()
+            }
+        }
+
+    @Test fun prefixesCanStartWhileAnObsoletePatternIsStillRunning() = runTest(UnconfinedTestDispatcher()) {
+        val session = Session(this, maxPatterns = 1)
+        try {
+            with(session) {
+                type("*a", "*ab", "*abc")
+                assertEquals(listOf("*a"), started)
+                search.submit("cat")
+                assertEquals(listOf("*a", "cat"), started)
+                finish(1, "cat", "catch")
+                finish(0, "stale")
+                checkAnswer("cat", "cat", "catch")
+                assertEquals(listOf("cat"), opened)
+            }
+        } finally {
+            session.dispose()
+        }
+    }
 
     @Test fun returningToTheSameTermKeepsTheAnswerAndCanSubmitImmediately() = runTest {
         val answer = SearchResult("ser", Suggestions(listOf(Hit("serene"))))

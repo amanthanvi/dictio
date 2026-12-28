@@ -1,3 +1,4 @@
+import CoreText
 import Observation
 import SwiftUI
 
@@ -42,6 +43,7 @@ final class PreviewStore {
     }
 
     @ObservationIgnored private(set) var current: InlineDefinition?
+    @ObservationIgnored private(set) var visibleSource: ProseID?
     @ObservationIgnored private var slots: [ProseID: WeakSlot] = [:]
     @ObservationIgnored private var nextToken = 0
     /// Updated only when a preview is shown or expanded from collapsed.
@@ -49,6 +51,11 @@ final class PreviewStore {
 
     private struct WeakSlot {
         weak var value: ProseSlot?
+    }
+
+    func visibilityChanged(for source: ProseID, visible: Bool) {
+        guard source == current?.source else { return }
+        visibleSource = visible ? source : nil
     }
 
     func slot(for id: ProseID) -> ProseSlot {
@@ -65,6 +72,7 @@ final class PreviewStore {
 
     func show(_ next: InlineDefinition) {
         let previous = current
+        if previous?.source != next.source { visibleSource = nil }
         current = next
         if let previousID = previous?.source, previousID != next.source {
             if let oldSlot = slots[previousID]?.value {
@@ -96,6 +104,7 @@ final class PreviewStore {
     func clear() {
         guard let previousID = current?.source else { return }
         current = nil
+        visibleSource = nil
         if let oldSlot = slots[previousID]?.value {
             oldSlot.selectedIndex = nil
             oldSlot.item = nil
@@ -114,10 +123,12 @@ final class PreviewStore {
 }
 
 struct DefinitionText: View, Equatable {
+    @Environment(\.fontResolutionContext) private var fontContext
     let id: ProseID
     let label: String
     let text: String
     let example: Bool
+    let copyActions: [ProseCopyAction]
     let slot: ProseSlot
     let preview: PreviewStore
     let onTap: (_ source: ProseID, _ text: String, _ start: Bool, _ index: Int) -> Void
@@ -128,33 +139,29 @@ struct DefinitionText: View, Equatable {
             && lhs.label == rhs.label
             && lhs.text == rhs.text
             && lhs.example == rhs.example
+            && lhs.copyActions == rhs.copyActions
             && lhs.slot === rhs.slot
             && lhs.preview === rhs.preview
     }
 
     var body: some View {
+        let font = (example ? Font.callout.italic() : .body).resolve(in: fontContext).ctFont
+        let baseline = ceil(CTFontGetAscent(font))
         VStack(alignment: .leading, spacing: 8) {
-            WordLine(id: id, label: label, text: text, example: example, slot: slot, onTap: onTap)
+            WordText(
+                label: label, text: text, faint: example, selected: slot.selectedIndex,
+                font: font, copyActions: copyActions
+            ) { word, start, index in
+                onTap(id, word, start, index)
+            }
+            .alignmentGuide(.firstTextBaseline) { _ in baseline }
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.leading, example ? 10 : 0)
+            .overlay(alignment: .leading) {
+                if example { Rectangle().fill(Color(.separator)).frame(width: 2) }
+            }
             InlineTraySlot(id: id, slot: slot, preview: preview, onOpen: onOpen)
         }
-    }
-}
-
-private struct WordLine: View {
-    let id: ProseID
-    let label: String
-    let text: String
-    let example: Bool
-    let slot: ProseSlot
-    let onTap: (_ source: ProseID, _ text: String, _ start: Bool, _ index: Int) -> Void
-
-    var body: some View {
-        WordText(label: label, text: text, faint: example, selected: slot.selectedIndex) { word, start, index in
-            onTap(id, word, start, index)
-        }
-        .font(example ? .callout : .body)
-        .italic(example)
-        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -173,6 +180,9 @@ private struct InlineTraySlot: View {
                 onDismiss: { preview.clear() }
             )
             .id(id)
+            .onScrollVisibilityChange(threshold: 0.2) { visible in
+                preview.visibilityChanged(for: id, visible: visible)
+            }
         }
     }
 }
@@ -208,8 +218,9 @@ private struct InlineTray: View {
                 .accessibilityAction(named: "Dismiss definition", onDismiss)
             }
             if !item.collapsed {
-                if hit.pos.contains(" of ") {
-                    Text(hit.pos).font(.footnote).foregroundStyle(Color.quiet)
+                if !hit.pos.isEmpty {
+                    Text(hit.pos).font(.footnote.weight(.medium))
+                        .foregroundStyle(Color.quiet).padding(.bottom, 4)
                 }
                 Text(hit.gloss)
                     .font(.callout)
@@ -221,7 +232,7 @@ private struct InlineTray: View {
         .buttonStyle(.plain)
         .padding(.leading, 12)
         .padding(.trailing, 4)
-        .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 14))
+        .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 12))
         .accessibilityElement(children: .contain)
     }
 }

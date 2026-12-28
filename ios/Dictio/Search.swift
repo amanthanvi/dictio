@@ -9,6 +9,14 @@ final class Search {
         case recent = "Recent", saved = "Saved"
     }
 
+    /// The list owns its live scroll position. Remember just one word when
+    /// it goes away so switching lists doesn't keep two large views alive.
+    final class ShelfPosition {
+        var top: String?
+    }
+    let recentPosition = ShelfPosition()
+    let savedPosition = ShelfPosition()
+
     struct Request: Equatable, Sendable {
         let generation: UInt64
         let term: String
@@ -25,6 +33,7 @@ final class Search {
     var query = "" {
         didSet {
             guard query != oldValue else { return }
+            holdsPreview = false
             cancelPendingSubmit()
             let next = query.trimmingCharacters(in: .whitespacesAndNewlines)
             guard next != term else { return }
@@ -44,8 +53,14 @@ final class Search {
             submission = .idle
         }
     }
-    var active = true
-    var shelf = Shelf.recent
+    var focusRequest: UUID? = UUID()
+    var showPatterns = true
+    /// Back restores the source passage even if the sidebar changed while
+    /// the reader was following a link. Resume previews on the next edit.
+    var holdsPreview = false
+    var shelf = Shelf.recent {
+        didSet { if shelf != oldValue { holdsPreview = false } }
+    }
     var term: String { request?.term ?? "" }
     /// Stored separately from `displayed` so the search chrome only updates
     /// when switching between the shelf and results, not on every keystroke.
@@ -53,6 +68,7 @@ final class Search {
     private(set) var displayed: Answer?
     private(set) var request: Request?
 
+    @ObservationIgnored private var activeScreen: UUID?
     @ObservationIgnored private var submission = Submission.idle
     @ObservationIgnored private var generation: UInt64 = 0
     @ObservationIgnored private var recentAnswers: [Answer] = []
@@ -71,13 +87,22 @@ final class Search {
     func edit(_ value: String, open: @escaping (String) -> Void) {
         query = value
         guard job == nil, let request, needsLookup(for: request) else { return }
-        job = Task {
+        job = Task.immediate {
             if let word = await perform(request) { open(word) }
             if self.request == request && !Task.isCancelled { job = nil }
         }
     }
 
-    func pause() {
+    /// A width change can mount the replacement field before the old one
+    /// disappears. The outgoing screen must not cancel its replacement.
+    func resume(on screen: UUID) {
+        if activeScreen == nil { resetSubmission() }
+        activeScreen = screen
+    }
+
+    func pause(on screen: UUID) {
+        guard activeScreen == screen else { return }
+        activeScreen = nil
         cancelPendingSubmit()
         job?.cancel()
         job = nil

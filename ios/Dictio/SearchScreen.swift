@@ -7,67 +7,103 @@ struct RootScreen: View {
     @Environment(\.horizontalSizeClass) private var width
     @State private var trail: [Route] = []
     @State private var search = Search()
-    @FocusState private var searchFocused: Bool
-    @State private var focusOnReturn = false
+    @State private var preview: Route?
 
     var body: some View {
         if width == .regular {
             NavigationSplitView {
-                SearchScreen(search: search, inSidebar: true, selected: trail.first?.word, open: select)
-                    .searchFocused($searchFocused)
-                    .navigationSplitViewColumnWidth(min: 300, ideal: 360, max: 420)
+                SearchScreen(
+                    search: search, inSidebar: true, selected: trail.first?.word,
+                    preview: trail.isEmpty ? preview?.word : nil, open: select
+                )
+                .navigationSplitViewColumnWidth(min: 300, ideal: 360, max: 420)
             } detail: {
-                NavigationStack(path: Binding(get: { Array(trail.dropFirst()) }, set: { trail = trail.prefix(1) + $0 })) {
+                NavigationStack(path: Binding(
+                    get: { Array(trail.dropFirst()) },
+                    set: { suffix in
+                        guard !trail.dropFirst().elementsEqual(suffix) else { return }
+                        if suffix.isEmpty, preview != nil { returnToPreview() }
+                        else { trail = trail.prefix(1) + suffix }
+                    }
+                )) {
                     Group {
-                        if let first = trail.first {
-                            EntryScreen(route: first, open: drillIn, newSearch: nil).id(first)
+                        if let first = trail.first ?? preview {
+                            EntryScreen(route: first, open: drillIn, newSearch: nil, recordsVisit: first !== preview)
+                                .id(first)
+                                .simultaneousGesture(TapGesture().onEnded { search.focusRequest = nil })
                         } else {
-                            Color.clear
+                            TitlePageWithPatterns(search: search, open: select)
                         }
                     }
-                    .navigationDestination(for: Route.self) { EntryScreen(route: $0, open: drillIn, newSearch: nil) }
+                    .background {
+                        if trail.isEmpty { PreviewSelection(search: search, preview: $preview) }
+                    }
+                    .navigationDestination(for: Route.self) { route in
+                        EntryScreen(route: route, open: drillIn, newSearch: nil)
+                            .simultaneousGesture(TapGesture().onEnded { search.focusRequest = nil })
+                    }
                 }
             }
-            .background { Button("Search", action: startOver).keyboardShortcut("f").hidden() }
+            .onAppear {
+                // Back may have revealed the source page in a compact window.
+                if trail.count == 1, trail.first === preview { returnToPreview() }
+            }
         } else {
             NavigationStack(path: $trail) {
                 SearchScreen(search: search, inSidebar: false, selected: nil, open: select)
-                    .searchFocused($searchFocused)
                     .navigationDestination(for: Route.self) { route in
-                        EntryScreen(route: route, open: drillIn, newSearch: startOver)
-                            .onDisappear {
-                                // Wait for the navigation transition to finish. Return
-                                // leaves the field presented but without a cursor.
-                                if trail.isEmpty && focusOnReturn {
-                                    focusOnReturn = false
-                                    searchFocused = true
-                                }
-                            }
+                        EntryScreen(route: route, open: drillIn, newSearch: startOver, recordsVisit: route !== preview)
                     }
+            }
+            .onChange(of: trail, initial: true) {
+                // Folding away the sidebar can reveal search without a pop.
+                // A later lookup must not inherit the discarded preview.
+                if trail.isEmpty {
+                    preview = nil
+                    search.holdsPreview = false
+                }
             }
         }
     }
 
-    /// Picking from the list replaces what is open.
-    private func select(_ word: String) { trail = [Route(word: word)] }
+    private func returnToPreview() {
+        search.holdsPreview = true
+        trail = []
+    }
 
-    /// A word inside an entry opens on top of it, so Back returns to the entry.
+    /// Picking from the list replaces what is open. Keep the existing scroll
+    /// position and inline definition when picking the same word again.
+    private func select(_ word: String) {
+        search.focusRequest = nil
+        search.holdsPreview = false
+        if let first = trail.first, first.word == word, !first.stay {
+            preview = nil
+            if trail.count > 1 { trail = [first] }
+            return
+        }
+        var selection = Transaction()
+        selection.disablesAnimations = true
+        let next = preview.flatMap { $0.word == word ? $0 : nil } ?? Route(word: word)
+        withTransaction(selection) { trail = [next] }
+        preview = nil
+    }
+
     private func drillIn(_ route: Route) {
-        // A double tap is one tap.
-        if trail.last != route { trail.append(route) }
+        if trail.isEmpty, let first = preview {
+            guard first != route else { return }
+            trail = [first, route]
+        } else if trail.last != route {
+            trail.append(route)
+        }
     }
 
     private func startOver() {
-        search.query = ""
-        if width == .regular {
-            searchFocused = true
-        } else {
-            // A new lookup is a reset. Do not make the keyboard wait for
-            // a pop animation. Regular Back and interactive swipes stay native.
-            focusOnReturn = true
-            var reset = Transaction()
-            reset.disablesAnimations = true
-            withTransaction(reset) { trail = [] }
+        var reset = Transaction()
+        reset.disablesAnimations = true
+        withTransaction(reset) {
+            search.query = ""
+            search.focusRequest = UUID()
+            if width != .regular { trail = [] }
         }
     }
 }
@@ -79,8 +115,11 @@ struct SearchScreen: View {
     let inSidebar: Bool
     /// The word open beside the list, if there is room for one.
     var selected: String?
+    /// Automatic previews mark a row without cancelling a pending Return.
+    var preview: String?
     var open: (String) -> Void
 
+    @State private var screen = UUID()
     @State private var showsAbout = false
     @State private var confirmsClear = false
     @State private var shelfRows = ShelfRows()
@@ -88,56 +127,58 @@ struct SearchScreen: View {
 
     var body: some View {
         let showingResults = search.hasDisplayed
-        content(showingResults: showingResults)
-            .navigationTitle(showingResults ? "Search" : search.shelf.rawValue)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarVisibility(!inSidebar && showingResults ? .hidden : .automatic, for: .navigationBar)
-            .toolbar { toolbar(showingResults: showingResults) }
-            .searchable(text: Binding(get: { search.query }, set: edit), isPresented: $search.active, prompt: "Look up a word")
-            // The bar stays put, so that nothing jumps when typing starts.
-            .searchPresentationToolbarBehavior(.avoidHidingContent)
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-            .onSubmit(of: .search) {
-                if let best = search.submit() { open(best) }
+        VStack(spacing: 0) {
+            if inSidebar {
+                SearchBar(search: search, edit: edit, open: open, inSidebar: true, hasSelection: selected != nil)
             }
-            .onAppear {
-                search.resetSubmission()
-                edit(search.query)
+            content(showingResults: showingResults)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if !inSidebar {
+                SearchBar(search: search, edit: edit, open: open)
+                    .overlay(alignment: .top) { Divider() }
             }
-            .onDisappear { search.pause() }
-            .onChange(of: selected) { search.resetSubmission(selected: selected) }
-            .safeAreaInset(edge: .bottom) {
-                if let word = removed, search.shelf == .saved, !showingResults, !library.isSaved(word) {
-                    HStack {
-                        Text("Removed “\(word)”").lineLimit(2)
-                        Spacer()
-                        Button("Undo") {
-                            library.setSavedInBackground(word, true)
-                            removed = nil
-                        }
-                        .fontWeight(.medium)
-                        .frame(minHeight: 44)
+        }
+        .navigationTitle(showingResults ? "" : search.shelf.rawValue)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarVisibility(!inSidebar && showingResults ? .hidden : .automatic, for: .navigationBar)
+        .toolbar { toolbar(showingResults: showingResults) }
+        .onAppear {
+            search.resume(on: screen)
+            edit(search.query)
+        }
+        .onDisappear { search.pause(on: screen) }
+        .onChange(of: selected) { search.resetSubmission(selected: selected) }
+        .safeAreaInset(edge: .bottom) {
+            if let word = removed, search.shelf == .saved, !showingResults, !library.isSaved(word) {
+                HStack {
+                    Text("Removed “\(word)”").lineLimit(2)
+                    Spacer()
+                    Button("Undo") {
+                        library.setSavedInBackground(word, true)
+                        removed = nil
                     }
-                    .padding(.horizontal)
-                    .background(.regularMaterial)
-                    .task(id: word) {
-                        try? await Task.sleep(for: .seconds(6))
-                        if !Task.isCancelled { removed = nil }
-                    }
+                    .fontWeight(.medium)
+                    .frame(minHeight: 44)
+                }
+                .padding(.horizontal)
+                .background(.regularMaterial)
+                .task(id: word) {
+                    try? await Task.sleep(for: .seconds(6))
+                    if !Task.isCancelled { removed = nil }
                 }
             }
-            .onChange(of: search.shelf) { removed = nil }
-            .onChange(of: showingResults) { removed = nil }
-            .sheet(isPresented: $showsAbout) { AboutScreen() }
+        }
+        .onChange(of: search.shelf) { removed = nil }
+        .onChange(of: showingResults) { removed = nil }
+        .sheet(isPresented: $showsAbout) { AboutScreen() }
     }
 
     @ViewBuilder
     private func content(showingResults: Bool) -> some View {
         if showingResults {
-            SearchResultsView(search: search, selected: selected, open: openWord) { pattern in
+            SearchResultsView(search: search, inSidebar: inSidebar, selected: selected ?? preview, open: openWord) { pattern in
                 edit(pattern)
-                search.active = true
+                search.focusRequest = UUID()
             }
         } else {
             shelfList
@@ -160,17 +201,20 @@ struct SearchScreen: View {
                         .font(.subheadline)
                         .accessibilityLabel("Clear recent words")
                         .confirmationDialog("Clear all recent words?", isPresented: $confirmsClear, titleVisibility: .visible) {
-                            Button("Clear history", role: .destructive) { library.clearRecent() }
+                            Button("Clear history", role: .destructive) {
+                                search.holdsPreview = false
+                                library.clearRecent()
+                            }
                             Button("Cancel", role: .cancel) {}
                         } message: {
                             Text("Your saved words will stay in Saved.")
                         }
                 }
             } else if search.shelf == .saved {
-                ToolbarItem(placement: .topBarLeading) { SavedMenu() }
+                ToolbarItem(placement: .topBarLeading) { SavedMenu().disabled(!library.savedReady) }
             }
             ToolbarItem(placement: .topBarTrailing) {
-                Button("About Dictio", systemImage: "info.circle") { showsAbout = true }
+                Button("About Dictio", systemImage: "info.circle") { search.cancelPendingSubmit(); showsAbout = true }
             }
         }
     }
@@ -181,18 +225,25 @@ struct SearchScreen: View {
         let saved = search.shelf == .saved
         let words = saved ? library.saved : library.recent
         return Group {
-            if words.isEmpty {
-                ScrollView {
-                    EmptyShelf(saved: saved, paused: !saved && !library.recordsRecent)
+            if !(saved ? library.savedReady : library.recentReady) {
+                Color.clear
+            } else if words.isEmpty {
+                EmptyShelf(
+                    saved: saved, paused: !saved && !library.recordsRecent,
+                    inSidebar: inSidebar, showPatterns: $search.showPatterns
+                ) { pattern in
+                    edit(pattern)
+                    search.focusRequest = UUID()
                 }
             } else {
-                WordList(words: words, shelfRows: shelfRows, selected: selected, open: openWord, remove: remove)
-                    .id(search.shelf)
+                WordList(
+                    words: words, shelfRows: shelfRows, position: saved ? search.savedPosition : search.recentPosition,
+                    selected: selected ?? preview, open: openWord, remove: remove
+                )
+                .id(search.shelf)
             }
         }
         .scrollDismissesKeyboard(.immediately)
-        .onChange(of: Array(library.recent.prefix(ShelfRows.limit))) { shelfRows.prune(library) }
-        .onChange(of: Array(library.saved.prefix(ShelfRows.limit))) { shelfRows.prune(library) }
     }
 
     private func edit(_ text: String) {
@@ -205,9 +256,10 @@ struct SearchScreen: View {
     }
 
     private func remove(_ word: String) {
+        if word == preview { search.holdsPreview = false }
         if search.shelf == .saved {
             library.setSavedInBackground(word, false)
-            removed = word
+            if !library.isSaved(word) { removed = word }
         } else {
             library.removeRecent(word)
         }
@@ -218,13 +270,17 @@ struct SearchScreen: View {
 /// only update the result list.
 private struct SearchResultsView: View {
     let search: Search
+    let inSidebar: Bool
     let selected: String?
     let open: (String) -> Void
     let trySearch: (String) -> Void
 
     var body: some View {
         if let displayed = search.displayed {
-            ResultList(term: displayed.term, results: displayed.results, selected: selected, open: open, trySearch: trySearch)
+            ResultList(
+                term: displayed.term, results: displayed.results, inSidebar: inSidebar,
+                selected: selected, open: open, trySearch: trySearch
+            )
         }
     }
 }
@@ -234,12 +290,11 @@ private struct ResultList: View {
     @Environment(Library.self) private var library
     var term: String
     var results: Suggestions
+    let inSidebar: Bool
     var selected: String?
     var open: (String) -> Void
     var trySearch: (String) -> Void
     @State private var scrollPosition = ScrollPosition()
-
-    private static let guessBannerID = "\0dictio.guess"
 
     var body: some View {
         if results.hits.isEmpty {
@@ -254,30 +309,21 @@ private struct ResultList: View {
             }
             .onAppear { scrollPosition.awayFromTop = false }
         } else {
-            let leadWord = results.hits.first?.word
             ScrollViewReader { list in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        if results.guess {
-                            Text("Did you mean this word?")
-                                .font(.subheadline).foregroundStyle(Color.quiet)
-                                .padding(.horizontal, 20).padding(.vertical, 10)
-                                .id(Self.guessBannerID)
+                Group {
+                    if inSidebar {
+                        List(results.hits) { hit in
+                            row(hit)
+                                .listRowInsets(EdgeInsets())
+                                .listRowSeparator(.hidden)
+                                .listRowBackground(Color(hit.word == selected ? .secondarySystemBackground : .systemBackground))
                         }
-                        ForEach(results.hits) { hit in
-                            let first = hit.word == leadWord
-                            ResultRow(
-                                hit: hit,
-                                first: first,
-                                saved: library.isSaved(hit.word),
-                                open: open,
-                                toggleSave: library.setSavedInBackground
-                            )
-                            .equatable()
-                            .padding(.horizontal, 20)
-                            .padding(.vertical, 10)
-                            .background(hit.word == selected ? Color(.secondarySystemFill) : .clear)
-                            .overlay(alignment: .bottom) { Divider().padding(.leading, 20) }
+                        .listStyle(.plain)
+                    } else {
+                        ScrollView {
+                            LazyVStack(alignment: .leading, spacing: 0) {
+                                ForEach(results.hits) { hit in row(hit) }
+                            }
                         }
                     }
                 }
@@ -290,10 +336,34 @@ private struct ResultList: View {
                 .onChange(of: term) {
                     // Let a list already at the top update in place while typing.
                     if scrollPosition.awayFromTop {
-                        let topID = results.guess ? Self.guessBannerID : results.hits.first?.id
-                        list.scrollTo(topID, anchor: .top)
+                        if let first = results.hits.first { list.scrollTo(first.id, anchor: .top) }
                     }
                 }
+            }
+        }
+    }
+
+    private func row(_ hit: Hit) -> some View {
+        let first = hit.word == results.hits.first?.word
+        return ResultRow(
+            hit: hit,
+            first: first,
+            compact: inSidebar,
+            guess: first && results.guess,
+            selected: hit.word == selected,
+            saved: library.isSaved(hit.word),
+            canSave: library.savedReady,
+            open: open,
+            toggleSave: library.setSavedInBackground
+        )
+        .equatable()
+        .padding(.horizontal, 20)
+        .padding(.vertical, first && !inSidebar ? 12 : 10)
+        .overlay(alignment: .bottom) {
+            if first && !inSidebar {
+                Rectangle().frame(height: 1.5).padding(.horizontal, 20)
+            } else {
+                Divider().padding(.horizontal, 20)
             }
         }
     }
@@ -306,30 +376,35 @@ private final class ScrollPosition {
 private struct ResultRow: View, Equatable {
     let hit: Hit
     let first: Bool
+    let compact: Bool
+    let guess: Bool
+    let selected: Bool
     let saved: Bool
+    let canSave: Bool
     let open: (String) -> Void
     let toggleSave: (String, Bool) -> Void
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.hit == rhs.hit && lhs.first == rhs.first && lhs.saved == rhs.saved
+        lhs.hit == rhs.hit && lhs.first == rhs.first && lhs.compact == rhs.compact && lhs.guess == rhs.guess
+            && lhs.selected == rhs.selected && lhs.saved == rhs.saved && lhs.canSave == rhs.canSave
     }
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
             Button { open(hit.word) } label: {
-                HitRow(hit: hit, first: first, saved: saved)
+                HitRow(hit: hit, first: first && !compact, saved: saved, guess: guess, selected: selected)
+                    .padding(.trailing, first && compact ? 46 : 0)
             }
+            .accessibilityAddTraits(selected ? .isSelected : [])
             if first {
                 Button {
                     toggleSave(hit.word, !saved)
                 } label: {
-                    Image(systemName: "highlighter")
-                        .symbolVariant(saved ? .fill : .none)
-                        .font(.title3)
-                        .frame(width: 44, height: 44)
-                        .contentShape(.rect)
+                    HighlightIcon(saved: saved)
                 }
+                .disabled(!canSave)
                 .accessibilityLabel(saved ? "Remove highlight from \(hit.word)" : "Highlight and save \(hit.word)")
+                .accessibilityAddTraits(saved ? .isSelected : [])
                 .sensoryFeedback(.selection, trigger: saved)
             }
         }
@@ -338,41 +413,71 @@ private struct ResultRow: View, Equatable {
             Button(saved ? "Remove highlight" : "Highlight and save", systemImage: "highlighter") {
                 toggleSave(hit.word, !saved)
             }
+            .disabled(!canSave)
             Button("Copy word", systemImage: "doc.on.doc") { CopySupport.copy(hit.word, announcement: "Word copied") }
         }
     }
 }
 
-/// Batch the first screen of each shelf. A long Saved list must never
-/// trigger a lookup or allocate previews for every word when it opens.
+/// Load a screen ahead in either direction. Only the visible cells observe
+/// answers, so a batch arriving never rebuilds the list of up to 50,000 IDs.
 @MainActor @Observable
-private final class ShelfRows {
-    static let limit = 20
+final class ShelfRows {
     enum Entry: Equatable { case hit(Hit), missing }
+    typealias Lookup = @Sendable ([String]) async -> [Hit]
+    static let step = 12
+    static let capacity = 12 * step
     private(set) var entries: [String: Entry] = [:]
+    @ObservationIgnored private var order: [String] = []
+    @ObservationIgnored private var pending: Set<String> = []
+    private let lookup: Lookup
 
-    func prune(_ library: Library) {
-        guard !entries.isEmpty else { return }
-        let keep = Set(library.recent.prefix(Self.limit)).union(library.saved.prefix(Self.limit))
-        if entries.keys.contains(where: { !keep.contains($0) }) {
-            entries = entries.filter { keep.contains($0.key) }
+    init(lookup: @escaping Lookup = ShelfRows.lookup) {
+        self.lookup = lookup
+    }
+
+    @discardableResult
+    func request(_ words: [String], at index: Int) -> Task<Void, Never>? {
+        guard words.indices.contains(index) else { return nil }
+        let word = words[index]
+        let step = Self.step
+        let edge = index % step
+        guard edge == 0 || edge == step - 1 || (entries[word] == nil && !pending.contains(word)) else { return nil }
+
+        let start = index - edge
+        let nearby = words[max(0, start - step)..<min(words.count, start + 2 * step)]
+        let missing = nearby.filter { entries[$0] == nil && pending.insert($0).inserted }
+        guard !missing.isEmpty else { return nil }
+
+        // Reserve space in scroll order. A slow batch from a previous
+        // screen must not evict the definitions the reader can see now.
+        let window = Set(nearby)
+        order.removeAll(where: window.contains)
+        order.append(contentsOf: nearby)
+        let excess = order.count - Self.capacity
+        if excess > 0 {
+            var next = entries
+            for word in order.prefix(excess) {
+                pending.remove(word)
+                next.removeValue(forKey: word)
+            }
+            order.removeFirst(excess)
+            entries = next
+        }
+        return Task { [weak self, lookup] in
+            guard self?.pending.isDisjoint(with: missing) == false else { return }
+            let hits = await lookup(missing)
+            guard let self, !pending.isDisjoint(with: missing) else { return }
+            var next = entries
+            for word in missing where pending.contains(word) { next[word] = .missing }
+            for hit in hits where pending.contains(hit.word) { next[hit.word] = .hit(hit) }
+            pending.subtract(missing)
+            entries = next
         }
     }
 
-    func load(_ words: [String], library: Library) async {
-        let missing = words.filter { entries[$0] == nil }
-        guard !missing.isEmpty else { return }
-        let hits = await Self.lookup(missing)
-        guard !Task.isCancelled else { return }
-        var next = entries
-        for word in missing { next[word] = .missing }
-        for hit in hits { next[hit.word] = .hit(hit) }
-        entries = next
-        prune(library)
-    }
-
-    @concurrent static func lookup(_ words: [String]) async -> [Hit] {
-        Task.isCancelled ? [] : Lexicon.shared.rows(words)
+    @concurrent private static func lookup(_ words: [String]) async -> [Hit] {
+        Lexicon.shared.rows(words)
     }
 }
 
@@ -380,53 +485,64 @@ private struct WordList: View {
     @Environment(Library.self) private var library
     var words: [String]
     var shelfRows: ShelfRows
+    var position: Search.ShelfPosition
     var selected: String?
     var open: (String) -> Void
     var remove: (String) -> Void
 
+    @State private var viewport = Viewport()
+
+    private final class Viewport {
+        var visible: [String: Int] = [:]
+    }
+
     var body: some View {
-        let start = Array(words.prefix(ShelfRows.limit))
-        let summaries = shelfRows.entries
-        List {
-            ForEach(words.enumerated(), id: \.element) { index, word in
-                ShelfRow(word: word, entry: summaries[word], batched: index < start.count,
-                         saved: library.isSaved(word), open: open)
-                    .listRowBackground(word == selected ? Color(.secondarySystemFill) : nil)
-                    .swipeActions {
-                        Button("Remove", systemImage: "trash", role: .destructive) { remove(word) }
-                            .tint(.red)
-                    }
+        ScrollViewReader { list in
+            List {
+                ForEach(words.enumerated(), id: \.element) { index, word in
+                    ShelfRow(word: word, cache: shelfRows, saved: library.isSaved(word), selected: word == selected, open: open)
+                        .onAppear {
+                            viewport.visible[word] = index
+                            shelfRows.request(words, at: index)
+                        }
+                        .onDisappear { viewport.visible[word] = nil }
+                        .listRowBackground(Color(word == selected ? .secondarySystemBackground : .systemBackground))
+                        .swipeActions {
+                            Button("Remove", systemImage: "trash", role: .destructive) { remove(word) }
+                                .tint(.red)
+                        }
+                }
+            }
+            .listStyle(.plain)
+            .onScrollPhaseChange { _, phase in
+                guard phase == .idle, let first = viewport.visible.min(by: { $0.value < $1.value }) else { return }
+                position.top = first.value == 0 ? nil : first.key
+            }
+            .onAppear {
+                if let word = position.top { list.scrollTo(word, anchor: .top) }
             }
         }
-        .listStyle(.plain)
-        .task(id: start) { await shelfRows.load(start, library: library) }
     }
 }
 
 private struct ShelfRow: View {
     let word: String
-    let entry: ShelfRows.Entry?
-    let batched: Bool
+    let cache: ShelfRows
     let saved: Bool
+    let selected: Bool
     let open: (String) -> Void
-    @State private var local: ShelfRows.Entry?
 
     var body: some View {
-        let (hit, missing): (Hit, Bool) = switch entry ?? local {
+        let (hit, missing): (Hit, Bool) = switch cache.entries[word] {
         case .hit(let hit): (hit, false)
         case .missing: (Hit(word: word, pos: "", gloss: "Not in this edition", form: false), true)
         case nil: (Hit(word: word, pos: "", gloss: " ", form: false), false)
         }
         Button { open(word) } label: {
-            HitRow(hit: hit, first: false, saved: saved)
+            HitRow(hit: hit, first: false, saved: saved, selected: selected)
         }
+        .accessibilityAddTraits(selected ? .isSelected : [])
         .disabled(missing)
-        .task(id: batched) {
-            guard !batched, local == nil else { return }
-            let hits = await ShelfRows.lookup([word])
-            guard !Task.isCancelled else { return }
-            local = hits.first.map(ShelfRows.Entry.hit) ?? .missing
-        }
     }
 }
 
@@ -434,15 +550,31 @@ struct HitRow: View, Equatable {
     var hit: Hit
     var first: Bool
     var saved: Bool
+    var guess = false
+    var selected = false
+    private var secondary: Color { selected ? .primary : .quiet }
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.hit == rhs.hit && lhs.first == rhs.first && lhs.saved == rhs.saved
+        lhs.hit == rhs.hit && lhs.first == rhs.first && lhs.guess == rhs.guess
+            && lhs.saved == rhs.saved && lhs.selected == rhs.selected
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: first ? 6 : 3) {
+            if guess {
+                Text("Did you mean…").font(.subheadline).foregroundStyle(secondary)
+                    .padding(.trailing, first ? 48 : 0)
+            }
             if first {
-                headword.padding(.trailing, 48)
+                HStack(spacing: 8) {
+                    headword
+                    Image(systemName: "chevron.forward")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.quiet)
+                        .accessibilityHidden(true)
+                }
+                .padding(.trailing, 48)
                 details.font(.subheadline)
             } else if hit.pos.isEmpty {
                 headword
@@ -451,13 +583,17 @@ struct HitRow: View, Equatable {
                     headword
                     pos
                 }
+                .id(typeSize)
             }
             Text(hit.gloss)
                 .font(first ? .body : .subheadline)
-                .foregroundStyle(first ? Color.primary : .quiet)
-                .lineLimit(first ? nil : 1)
+                .foregroundStyle(first ? Color.primary : secondary)
+                .lineLimit(first || typeSize.isAccessibilitySize ? nil : 2)
+                .fixedSize(horizontal: false, vertical: true)
+                .lineSpacing(first ? 2 : 0)
+                .padding(.top, first ? 3 : 0)
         }
-        .padding(.vertical, first ? 6 : 1)
+        .padding(.vertical, first ? 0 : 1)
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(.rect)
         .accessibilityElement(children: .combine)
@@ -489,7 +625,7 @@ struct HitRow: View, Equatable {
     }
 
     private var pos: some View {
-        Text(hit.pos).font(.footnote).foregroundStyle(Color.quiet).lineLimit(1)
+        Text(hit.pos).font(.subheadline).foregroundStyle(secondary).fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -542,28 +678,111 @@ private struct InlinePair: Layout {
     }
 }
 
-/// Shown before there is anything to list, which is also the first launch.
-private struct EmptyShelf: View {
-    var saved: Bool
-    var paused: Bool
+/// Keep automatic previews out of the navigation path and out of history.
+/// Results update on every edit. Only lay out a full article if the leading
+/// word stays the same for a moment. Tapping or pressing Return never waits.
+private struct PreviewSelection: View {
+    @Environment(Library.self) private var library
+    let search: Search
+    @Binding var preview: Route?
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if saved {
-                Text("Saved words").font(.headword(28, relativeTo: .title))
-                Text("Tap the highlighter beside a word to save it here.").foregroundStyle(Color.quiet)
-            } else {
-                Text("Dictio").font(.headword(36, relativeTo: .largeTitle))
-                Text(paused ? "Recent words are paused." : "\(Lexicon.shared.edition.headwords.formatted()) words and phrases, available offline.")
-                    .foregroundStyle(Color.quiet)
-            }
-        }
-        .frame(maxWidth: 640, alignment: .leading)
-        .padding(.horizontal, 20)
-        .padding(.top, 32)
-        .frame(maxWidth: .infinity)
+    private var word: String? {
+        if search.holdsPreview, let preview { return preview.word }
+        if let answer = search.displayed { return answer.results.hits.first?.word }
+        return search.shelf == .recent ? library.recent.first : library.saved.first
     }
 
+    var body: some View {
+        let candidate = word
+        Color.clear
+            .task(id: candidate) {
+                guard let candidate else { preview = nil; return }
+                guard candidate != preview?.word else { return }
+                // Coalesce changing leaders during a burst of keystrokes.
+                // The list and explicit selections never wait on the article.
+                if search.hasDisplayed { try? await Task.sleep(for: .milliseconds(48)) }
+                guard !Task.isCancelled else { return }
+                let page = await Self.load(candidate)
+                guard !Task.isCancelled, candidate == word else { return }
+                preview = page.map { Route(word: candidate, loaded: $0) }
+            }
+    }
+
+    @concurrent nonisolated private static func load(_ word: String) async -> Page? {
+        Task.isCancelled ? nil : Lexicon.shared.page(word)
+    }
+}
+
+private struct TitlePageWithPatterns: View {
+    let search: Search
+    let open: (String) -> Void
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                TitlePage()
+                PatternExamples { pattern in
+                    search.edit(pattern, open: open)
+                    search.focusRequest = UUID()
+                }
+            }
+            .frame(maxWidth: 480)
+            .padding(.horizontal, 40)
+            .padding(.vertical, 64)
+            .frame(maxWidth: .infinity)
+        }
+    }
+}
+
+private struct EmptyShelf: View {
+    let saved: Bool
+    let paused: Bool
+    let inSidebar: Bool
+    @Binding var showPatterns: Bool
+    let trySearch: (String) -> Void
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                if saved {
+                    Text("Saved words").font(.headword(32, relativeTo: .title))
+                    Text("Tap the highlighter beside a word to save it here.")
+                        .foregroundStyle(Color.quiet)
+                } else if inSidebar {
+                    Text(paused ? "Recent words are paused." : "Words you open appear here.")
+                        .foregroundStyle(Color.quiet)
+                } else {
+                    TitlePage(paused: paused)
+                    DisclosureGroup("Search patterns", isExpanded: $showPatterns) {
+                        PatternExamples(trySearch: trySearch)
+                    }
+                    .font(.subheadline.weight(.medium))
+                    .frame(minHeight: 44)
+                    .padding(.top, 4)
+                }
+            }
+            .frame(maxWidth: 480, alignment: .leading)
+            .padding(.horizontal, inSidebar ? 20 : 28)
+            .padding(.vertical, inSidebar ? 24 : 40)
+            .frame(maxWidth: .infinity)
+        }
+    }
+}
+
+private struct TitlePage: View {
+    var paused = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Dictio")
+                .font(.headword(52, relativeTo: .largeTitle))
+                .accessibilityAddTraits(.isHeader)
+            Rectangle().frame(height: 2)
+            Text("English dictionary & thesaurus").font(.headline)
+            Text(paused ? "Recent words are paused." : "\(Lexicon.shared.edition.headwords.formatted()) words and phrases")
+                .font(.subheadline).foregroundStyle(Color.quiet)
+        }
+    }
 }
 
 private struct PatternExamples: View {

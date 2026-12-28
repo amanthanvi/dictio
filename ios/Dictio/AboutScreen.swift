@@ -58,6 +58,7 @@ private struct PrivacyScreen: View {
         Form {
             Section {
                 Toggle("Keep recent words", isOn: Binding(get: { library.recordsRecent }, set: library.setRecordsRecent))
+                    .disabled(!library.recentReady)
                     .tint(.green)
             } footer: {
                 Text("Recent keeps the last 200 words you open on this device. Tap Clear in Recent to erase them. Only saved words go into device backups.")

@@ -8,17 +8,6 @@ struct ProseCopyAction: Equatable, Sendable {
     let announcement: String
 }
 
-private struct ProseCopyActionsKey: EnvironmentKey {
-    static let defaultValue: [ProseCopyAction] = []
-}
-
-extension EnvironmentValues {
-    var proseCopyActions: [ProseCopyAction] {
-        get { self[ProseCopyActionsKey.self] }
-        set { self[ProseCopyActionsKey.self] = newValue }
-    }
-}
-
 /// Formats accessible contextual copy choices for IPA pronunciations.
 enum PronunciationCopy {
     static func actions(for ipa: [Pronunciation]) -> [ProseCopyAction] {

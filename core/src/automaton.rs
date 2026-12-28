@@ -40,6 +40,33 @@ impl<'a> Typo<'a> {
         let whole = (self.word.len() + MAX_EDITS).checked_sub(s.read as usize)?;
         s.row.get(whole).copied().filter(|&d| d <= self.max)
     }
+    /// Once every live alignment has spent its edits, the remaining
+    /// suffix must match literally. The one exception is a swap that
+    /// started with the last byte of the current prefix. It consumes
+    /// exactly one more byte, followed by the same literal tail.
+    pub fn literal_tails(&self, state: &TypoState, mut visit: impl FnMut(u8, &[u8])) -> bool {
+        if state.row.iter().any(|&cost| cost < self.max) {
+            return false;
+        }
+        for (i, &cost) in state.row.iter().enumerate() {
+            let Some(at) = (state.read as usize + i).checked_sub(MAX_EDITS) else {
+                continue;
+            };
+            let Some((&next, rest)) = self.word.get(at..).and_then(<[u8]>::split_first) else {
+                continue;
+            };
+            if cost == self.max {
+                visit(next, rest);
+            }
+            if at > 0 && next == state.last && state.previous[i] < self.max {
+                let swapped = self.word[at - 1];
+                if cost > self.max || swapped != next {
+                    visit(swapped, rest);
+                }
+            }
+        }
+        true
+    }
 }
 
 impl Automaton for Typo<'_> {
@@ -103,12 +130,23 @@ pub struct Glob {
     one: u64,
     any: u64,
     end: u64,
+    pub prefix: String,
+    pub suffix: String,
+    pub literals: Vec<u8>,
 }
 
 impl Glob {
     /// `None` when the pattern is too long, or has no letters to look for.
     pub fn new(pattern: &str) -> Option<Self> {
-        let mut glob = Glob { bytes: [0; 256], one: 0, any: 0, end: 1 };
+        let mut glob = Glob {
+            bytes: [0; 256],
+            one: 0,
+            any: 0,
+            end: 1,
+            prefix: String::new(),
+            suffix: String::new(),
+            literals: Vec::new(),
+        };
         let mut literal = false;
         for part in pattern.split_inclusive(['*', '?']) {
             let text = part.trim_end_matches(['*', '?']);
@@ -117,6 +155,10 @@ impl Glob {
                 letters.push(' ');
             }
             literal |= !letters.is_empty();
+            if !letters.is_empty() {
+                glob.literals.extend(letters.bytes());
+                glob.literals.push(0); // do not join letters across a wildcard
+            }
             // One bit must stay free for the end of the pattern.
             if glob.end.trailing_zeros() as usize + letters.len() > 61 {
                 return None;
@@ -124,6 +166,11 @@ impl Glob {
             for b in letters.bytes() {
                 glob.bytes[b as usize] |= glob.end;
                 glob.end <<= 1;
+            }
+            if text.len() == part.len() {
+                glob.suffix = letters;
+            } else if glob.any == 0 && glob.one == 0 {
+                glob.prefix = letters;
             }
             if part.ends_with('?') {
                 glob.one |= glob.end;
@@ -134,6 +181,64 @@ impl Glob {
             }
         }
         literal.then_some(glob)
+    }
+
+    /// A small, fixed number of missing letters only branches at those
+    /// positions. Walking the tree once costs less than opening an index.
+    pub fn few_blanks(&self) -> bool {
+        self.any == 0 && self.one.count_ones() <= 2
+    }
+
+    pub fn matches(&self, key: &[u8]) -> bool {
+        let mut state = self.start();
+        for &byte in key {
+            state = self.accept(&state, byte);
+            if state == 0 {
+                return false;
+            }
+        }
+        self.is_match(&state)
+    }
+
+    /// Can a short fixed ending rule out whole buckets? With just one
+    /// initial star, the other positions all count back from the end.
+    pub fn fixed_tail(&self) -> bool {
+        self.any == 1
+    }
+
+    /// Decide a match from just a bucket's shared ending when possible.
+    /// After an unknown prefix every state is possible, but only a leading
+    /// star is guaranteed. Each step preserves these upper and lower bounds,
+    /// even if the cut runs through a multibyte character.
+    pub fn matches_ending(&self, reversed: &[u8]) -> Option<bool> {
+        let mut possible = u64::MAX;
+        let mut certain = if self.any & 1 != 0 { self.start() } else { 0 };
+        for &byte in reversed.iter().rev() {
+            possible = self.accept(&possible, byte);
+            certain = self.accept(&certain, byte);
+        }
+        if self.is_match(&certain) {
+            Some(true)
+        } else if !self.is_match(&possible) {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
+    /// A single trailing star needs only a prefix range.
+    pub fn prefix_only(&self) -> bool {
+        self.one == 0 && self.end == self.any << 1
+    }
+
+    /// A bare `*` accepts the whole suffix range. A leading `?*` or `*?`
+    /// excludes just the spelling with no characters before the suffix.
+    pub fn suffix_only(&self) -> Option<bool> {
+        match (self.any, self.one) {
+            (1, 0) => Some(true),
+            (1, 2) | (2, 1) => Some(false),
+            _ => None,
+        }
     }
 
     /// `*` also matches nothing, so reaching it reaches the position after it.
@@ -235,6 +340,24 @@ mod tests {
                     // `None` once the search would have given up.
                     let end = text.bytes().try_fold(t.start(), |s, b| t.can_match(&s).then(|| t.accept(&s, b)));
                     let found = end.and_then(|s| t.distance(&s)).map(usize::from);
+                    let mut state = t.start();
+                    let mut shortcut = None;
+                    for (index, byte) in text.bytes().enumerate() {
+                        let mut matches = 0;
+                        if t.literal_tails(&state, |next, tail| {
+                            if byte == next && &text.as_bytes()[index + 1..] == tail {
+                                matches += 1;
+                            }
+                        }) {
+                            assert!(matches <= 1, "duplicate tail for {text}");
+                            shortcut = Some((matches == 1).then_some(usize::from(max)));
+                            break;
+                        }
+                        state = t.accept(&state, byte);
+                    }
+                    if let Some(shortcut) = shortcut {
+                        assert_eq!(shortcut, found, "{word:?} {text:?} within {max}");
+                    }
                     let want = plain_distance(word.as_bytes(), text.as_bytes());
                     assert_eq!(found, Some(want).filter(|&d| d <= max.into()), "{word:?} {text:?} within {max}");
                 }
@@ -273,6 +396,36 @@ mod tests {
     fn a_question_mark_is_one_character_not_one_byte() {
         assert!(glob("c?t", "cðt"));
         assert!(!glob("c??t", "cðt"));
+    }
+
+    #[test]
+    fn a_shared_ending_can_only_decide_matches_that_ignore_the_missing_prefix() {
+        let mut words = vec![String::new()];
+        for _ in 0..3 {
+            let mut next = Vec::new();
+            for prefix in &words {
+                for letter in ['a', 'b', 'ð', '字', '𐌰'] {
+                    next.push(format!("{prefix}{letter}"));
+                }
+            }
+            words.extend(next);
+        }
+        for pattern in [
+            "*a?a", "a?b", "*?a", "?*a", "*a*b", "*?字", "*ð?b", "*?𐌰", "**a**b",
+            "*??a", "a*?b", "?b?*", "a?*?", "*a", "??a",
+        ] {
+            let glob = Glob::new(pattern).unwrap();
+            for word in &words {
+                let expected = glob.matches(word.as_bytes());
+                let reversed: Vec<_> = word.bytes().rev().collect();
+                // The index stores bytes. Some bucket boundaries split a scalar.
+                for cut in 0..=reversed.len() {
+                    if let Some(answer) = glob.matches_ending(&reversed[..cut]) {
+                        assert_eq!(answer, expected, "{pattern}, {word}, {cut}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

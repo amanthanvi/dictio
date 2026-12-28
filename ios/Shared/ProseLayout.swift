@@ -136,7 +136,7 @@ struct ProseLayout {
         let clampedHigh = min(targetRange.upperBound, lineInfo.utf16Range.upperBound)
         guard clampedLow < clampedHigh else { return [] }
 
-        let runs = (CTLineGetGlyphRuns(lineInfo.line) as? [CTRun]) ?? []
+        let runs = CTLineGetGlyphRuns(lineInfo.line) as! [CTRun]
         var result: [(minX: CGFloat, maxX: CGFloat)] = []
         for run in runs {
             let runRange = CTRunGetStringRange(run)
@@ -146,12 +146,26 @@ struct ProseLayout {
 
             let glyphCount = CTRunGetGlyphCount(run)
             guard glyphCount > 0 else { continue }
-            var indices = Array(repeating: CFIndex(0), count: glyphCount)
-            CTRunGetStringIndices(run, CFRange(location: 0, length: glyphCount), &indices)
-            var positions = Array(repeating: CGPoint.zero, count: glyphCount)
-            CTRunGetPositions(run, CFRange(location: 0, length: glyphCount), &positions)
-            var advances = Array(repeating: CGSize.zero, count: glyphCount)
-            CTRunGetAdvances(run, CFRange(location: 0, length: glyphCount), &advances)
+            // CoreText can lend us the run's buffers for as long as the run
+            // lives. Only copy the attributes it doesn't store contiguously.
+            defer { withExtendedLifetime(run) {} }
+            let range = CFRange(location: 0, length: glyphCount)
+            let indices = CTRunGetStringIndicesPtr(run)
+            let positions = CTRunGetPositionsPtr(run)
+            let advances = CTRunGetAdvancesPtr(run)
+            var indexCopy: [CFIndex] = [], positionCopy: [CGPoint] = [], advanceCopy: [CGSize] = []
+            if indices == nil {
+                indexCopy = Array(repeating: 0, count: glyphCount)
+                CTRunGetStringIndices(run, range, &indexCopy)
+            }
+            if positions == nil {
+                positionCopy = Array(repeating: .zero, count: glyphCount)
+                CTRunGetPositions(run, range, &positionCopy)
+            }
+            if advances == nil {
+                advanceCopy = Array(repeating: .zero, count: glyphCount)
+                CTRunGetAdvances(run, range, &advanceCopy)
+            }
 
             var minX = CGFloat.greatestFiniteMagnitude
             var maxX = -CGFloat.greatestFiniteMagnitude
@@ -161,10 +175,10 @@ struct ProseLayout {
             var foundAny = false
 
             for g in 0..<glyphCount {
-                let sIdx = indices[g]
+                let sIdx = indices?[g] ?? indexCopy[g]
                 guard sIdx >= ovLow && sIdx < ovHigh else { continue }
-                let x0 = lineInfo.originX + positions[g].x
-                let advance = advances[g].width
+                let x0 = lineInfo.originX + (positions?[g] ?? positionCopy[g]).x
+                let advance = (advances?[g] ?? advanceCopy[g]).width
                 let x1 = x0 + advance
                 let lo = min(x0, x1)
                 let hi = max(x0, x1)

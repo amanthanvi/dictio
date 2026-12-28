@@ -4,6 +4,8 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasSetTextAction
@@ -150,6 +152,8 @@ class FlowTest {
         app.onNodeWithText("Saved").performClick()
         app.onNodeWithText("serene").assertExists()
         app.onNodeWithText("Recent").performClick()
+        app.onNodeWithText("*ology").assertExists()
+        app.onNodeWithText("Search patterns").performClick()
         app.onNodeWithText("*ology").assertDoesNotExist()
         app.onNode(hasSetTextAction()).performTextInput("zzzzqqqq")
         app.waitUntil(5_000) { app.onAllNodesWithText("*ology").fetchSemanticsNodes().isNotEmpty() }
@@ -183,15 +187,36 @@ class FlowTest {
         assertTrue(context.library.recordsRecent)
     }
 
+    @Test fun pausedHistoryKeepsPatternExamplesAvailable() {
+        val library = context.library
+        val recording = library.recordsRecent
+        app.runOnIdle {
+            library.keepRecent(false)
+            library.clearRecent()
+        }
+        try {
+            app.onNodeWithText("Recent words are paused.").assertExists()
+            app.onNodeWithText("cr?ss").performClick()
+            app.onNode(hasSetTextAction()).assertTextContains("cr?ss")
+            app.onNodeWithContentDescription("Clear").performClick()
+            app.onNodeWithText("Recent words are paused.").assertExists()
+            app.onNodeWithContentDescription("Clear recent words").assertDoesNotExist()
+            assertTrue(library.recent.isEmpty())
+        } finally {
+            app.runOnIdle { library.keepRecent(recording) }
+        }
+    }
+
     @Test fun saveTheFirstAnswerWithoutLeavingSearch() {
         context.library.setSaved("serenity", false)
         val field = app.onNode(hasSetTextAction())
         field.performTextInput("serenity")
         app.waitUntil(5_000) { app.onAllNodesWithText("serenity").fetchSemanticsNodes().isNotEmpty() }
-        app.onNodeWithContentDescription("Highlight and save serenity").performClick()
+        app.onNodeWithContentDescription("Highlight and save serenity").assertIsOff().performClick()
         assertTrue("serenity" in context.library.saved)
         field.assertIsFocused().assertTextContains("serenity")
-        app.onNodeWithContentDescription("Remove highlight from serenity").performClick()
+        app.onNodeWithContentDescription("Remove highlight from serenity").assertIsOn().performClick()
+        app.onNodeWithContentDescription("Highlight and save serenity").assertIsOff()
         assertFalse("serenity" in context.library.saved)
     }
 
@@ -227,7 +252,7 @@ class FlowTest {
         app.onAllNodesWithText("serendipity").onFirst().performClick()
 
         app.onNodeWithContentDescription("Highlight and save").performClick()
-        app.onNodeWithContentDescription("Remove highlight").assertExists()
+        app.onNodeWithContentDescription("Remove highlight").assertIsOn()
         assertTrue("serendipity" in context.library.saved)
 
         app.onNodeWithContentDescription("New search").performClick()

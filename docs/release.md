@@ -13,10 +13,10 @@ These need the owner of the accounts.
 
 ## Each release
 
-Before packaging, verify that the public dictionary download and its SHA-256 match the actual app bundles. An edition marked `PACK_PUBLISHED=no` is for local testing. Run the [edition comparison](../data/README.md) and review changes to usage warnings with the article open. Save a copy of the results with the release notes.
+Before packaging, run `scripts/fetch-pack.sh` to verify the published dictionary against `PACK_SHA256`. Reproduce [the indexed app copy](../data/README.md#the-app-copy) and use `cmp` to compare it with `en.dictio` from the built iOS app and `assets/en.dictio` from the Android APK. Confirm the Android asset is uncompressed. The checksum in `edition.env` covers the downloaded file only. An edition marked `PACK_PUBLISHED=no` is for local testing. Run the [edition comparison](../data/README.md) and review changes to usage warnings with the article open. Save a copy of the results with the release notes.
 
 1. Raise the version in `ios/project.yml` and `android/app/build.gradle.kts`.
-2. Run `cargo test`, then the tests in Xcode, then `./gradlew connectedDebugAndroidTest`.
+2. Run `cargo test --workspace --locked` and `cargo test --locked -p dictio-core --example mobile_pack`. Run `DICTIO_EXPECT_INDEX=1 DICTIO_PACK="$PWD/build/mobile/en.dictio" cargo test --release --locked -p dictio-core --test engine -- --ignored` from the repository root. Test the app in Xcode on both phone and tablet, then run `./gradlew connectedDebugAndroidTest` on Android.
 3. iOS: archive the Dictio scheme in Xcode and upload it.
 4. Android: try the minified build on a device or emulator with `./gradlew installLocal`. Then run `./gradlew bundleRelease`, sign the bundle with the upload key and upload it. Never give anyone a `local` build, as it carries a throwaway key.
 

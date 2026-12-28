@@ -17,16 +17,25 @@ final class ActionViewController: UIViewController {
             } else {
                 loaded = inlineFallback ?? ""
             }
-            self?.show(loaded)
+            let initial = await Self.initialPage(for: loaded)
+            guard let self, !Task.isCancelled, !self.isBeingDismissed else { return }
+            self.show(loaded, root: initial.map { Route(word: $0.word, loaded: $0.page) })
         }
     }
 
+    @concurrent private nonisolated static func initialPage(for text: String) async -> (word: String, page: Page)? {
+        guard !Task.isCancelled, let word = SelectedLookup.resolveExact(text),
+              !Task.isCancelled, let page = Lexicon.shared.page(word) else { return nil }
+        return (word, page)
+    }
+
     private nonisolated static func extractText(from item: (any NSSecureCoding)?) -> String? {
-        if let string = item as? String {
-            return string
+        let maxUnits = SelectedLookup.maxRawInspectScalars * 2
+        if let string = item as? NSString {
+            return string.length <= maxUnits ? string as String : ""
         }
         if let attributed = item as? NSAttributedString {
-            return attributed.string
+            return attributed.length <= maxUnits ? attributed.string : ""
         }
         if let data = item as? Data {
             // Avoid decoding huge arbitrary payloads; selections above a few kilobytes never match.
@@ -36,8 +45,8 @@ final class ActionViewController: UIViewController {
         return nil
     }
 
-    private func show(_ text: String) {
-        let host = UIHostingController(rootView: SharedLookup(text: text) { [weak self] in
+    private func show(_ text: String, root: Route?) {
+        let host = UIHostingController(rootView: SharedLookup(text: text, root: root) { [weak self] in
             self?.extensionContext?.completeRequest(returningItems: nil)
         })
         addChild(host)
@@ -57,16 +66,16 @@ private struct SharedLookup: View {
     let text: String
     let done: () -> Void
     private let root: Route?
-    @State private var library = Library()
+    @State private var library = Library(loadInBackground: true)
+    @State private var closing = false
     @State private var path: [Route] = []
     @State private var recovery: RecoveryPhase
 
-    init(text: String, done: @escaping () -> Void) {
+    init(text: String, root: Route?, done: @escaping () -> Void) {
         self.text = text
         self.done = done
-        let exact = SelectedLookup.resolveExact(text).map { Route(word: $0) }
-        self.root = exact
-        if exact != nil || !SelectedLookup.canAttemptRecovery(text) {
+        self.root = root
+        if root != nil || !SelectedLookup.canAttemptRecovery(text) {
             _recovery = State(initialValue: .resolved(.none))
         } else {
             _recovery = State(initialValue: .loading)
@@ -85,15 +94,21 @@ private struct SharedLookup: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close", systemImage: "xmark") {
-                        library.finishVisits()
-                        done()
+                        closing = true
+                        Task {
+                            await library.finishPendingWrites()
+                            if library.storageIssue == nil { done() }
+                            else { closing = false }
+                        }
                     }
+                    .disabled(closing)
                 }
             }
             .navigationDestination(for: Route.self, destination: entry)
         }
         .modifier(StorageIssueAlertModifier(library: library))
-        .onDisappear { library.finishVisits() }
+        .disabled(closing)
+        .onDisappear { library.finishExtensionWrites() }
         .environment(library)
         .tint(.primary)
     }
@@ -107,7 +122,7 @@ private struct SharedLookup: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .task {
                     let result = await SelectedLookup.recover(text)
-                    guard !Task.isCancelled else { return }
+                    guard !Task.isCancelled, !closing else { return }
                     recovery = .resolved(result)
                 }
         case .resolved(.suggestions(let query, let hits)):
@@ -125,10 +140,13 @@ private struct SharedLookup: View {
                 open: { open(Route(word: $0)) }
             )
         case .resolved(.none):
+            let query = SelectedLookup.unmatchedQuery(in: text)
             ContentUnavailableView(
-                SelectedLookup.unavailableTitle(for: text),
+                query.map { "No entry for “\($0)”" } ?? "Nothing to look up",
                 systemImage: "character.book.closed",
-                description: Text("Select a single word or a short phrase.")
+                description: Text(query == nil
+                    ? "Select a single word or a short phrase."
+                    : "Check the spelling or select a different word.").foregroundStyle(Color.quiet)
             )
         }
     }
@@ -150,14 +168,11 @@ private struct SharedLookup: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button(saved ? "Remove highlight" : "Highlight and save", systemImage: "highlighter") {
-                            library.setSavedInBackground(page.word, !saved)
-                        }
-                        .symbolVariant(saved ? .fill : .none)
+                        EntrySaveButton(word: page.word)
                     }
                 }
                 .sensoryFeedback(.selection, trigger: saved)
-                .onAppear { library.record(page.word) }
+                .onAppear { stop.recordVisit(in: library) }
         } else {
             ContentUnavailableView("“\(stop.word)” is not in this edition", systemImage: "character.book.closed")
         }

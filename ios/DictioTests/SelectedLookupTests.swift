@@ -12,6 +12,13 @@ struct SelectedLookupTests {
         #expect(SelectedLookup.resolveExact("serendip") == "Serendip")
         #expect(SelectedLookup.resolveExact("*ology") == nil)
         #expect(SelectedLookup.resolveExact("what?") == "what")
+        #expect(SelectedLookup.resolveExact("“what?”") == "what")
+        #expect(SelectedLookup.resolveExact("(serene?!)") == "serene")
+        #expect(SelectedLookup.resolveExact("“www.example.com?”") == nil)
+        #expect(SelectedLookup.resolveExact("what??") == nil)
+        #expect(SelectedLookup.resolveExact("“wh?t?”") == nil)
+        #expect(SelectedLookup.canAttemptRecovery("what??") == false)
+        #expect(SelectedLookup.canAttemptRecovery("“www.example.com?”") == false)
         #expect(SelectedLookup.resolveExact("acommodatoin") == nil)
         #expect(SelectedLookup.resolveExact("ephemeral beauty") == nil)
     }
@@ -118,7 +125,7 @@ struct SelectedLookupTests {
             rows: { _ in [] }
         )
 
-        let recovery = await SelectedLookup.recover("acommodatoin?", engine: engine)
+        let recovery = await SelectedLookup.recover("“acommodatoin?!”", engine: engine)
         guard case .suggestions(let query, let hits) = recovery else {
             Issue.record("Expected suggestion without wildcard scan")
             return
@@ -145,11 +152,14 @@ struct SelectedLookupTests {
         #expect(await SelectedLookup.recover("xyl", engine: engine) == .none)
     }
 
-    @Test func unavailableTitleMatchesShortAndLongSelections() {
-        #expect(SelectedLookup.unavailableTitle(for: "  zxqjvkw  ") == "No entry for “zxqjvkw”")
-        #expect(SelectedLookup.unavailableTitle(for: "one two three four") == "No entry for “one two three four”")
-        #expect(SelectedLookup.unavailableTitle(for: "one two three four five") == "Nothing to look up")
-        #expect(SelectedLookup.unavailableTitle(for: "") == "Nothing to look up")
-        #expect(SelectedLookup.unavailableTitle(for: String(repeating: "a", count: 80)) == "Nothing to look up")
+    @Test func missingEntryOnlyEchoesShortWordSelections() {
+        #expect(SelectedLookup.unmatchedQuery(in: "  “zxqjvkw?”  ") == "zxqjvkw")
+        #expect(SelectedLookup.unmatchedQuery(in: "one two three four") == "one two three four")
+        for text in [
+            "", "…", "12345", "user@example.com", "https://example.com", "*ology",
+            "one two three four five", String(repeating: "a", count: 41), String(repeating: "a", count: 80)
+        ] {
+            #expect(SelectedLookup.unmatchedQuery(in: text) == nil)
+        }
     }
 }

@@ -4,20 +4,14 @@ import UniformTypeIdentifiers
 /// Native toolbar menu for importing and exporting saved words, including when the shelf is empty.
 struct SavedMenu: View {
     @Environment(Library.self) private var library
-    @State private var showsImporter = false
-    @State private var isImporting = false
-    @State private var alertTitle = ""
-    @State private var alertMessage = ""
-    @State private var showsAlert = false
-
-    init() {}
+    @Environment(SavedWordImport.self) private var importer
 
     var body: some View {
         Menu {
-            Button(isImporting ? "Importing…" : "Import words…", systemImage: "square.and.arrow.down") {
-                showsImporter = true
+            Button(importer.busy ? "Importing…" : "Import words…", systemImage: "square.and.arrow.down") {
+                importer.showsPicker = true
             }
-            .disabled(isImporting)
+            .disabled(importer.busy)
 
             if library.saved.isEmpty {
                 Button("Export saved words", systemImage: "square.and.arrow.up") {}
@@ -35,54 +29,62 @@ struct SavedMenu: View {
             Label("Saved words options", systemImage: "ellipsis.circle")
         }
         .accessibilityLabel("Import or export saved words")
-        .fileImporter(
-            isPresented: $showsImporter,
-            allowedContentTypes: [.commaSeparatedText, .plainText],
-            allowsMultipleSelection: false
-        ) { result in
-            handleImport(result)
-        }
-        .alert(alertTitle, isPresented: $showsAlert) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(alertMessage)
-        }
+    }
+}
+
+/// The toolbar comes and goes as the reader types or switches shelves.
+/// Keep the active import and its result with the app, just like the library.
+@MainActor @Observable
+final class SavedWordImport {
+    struct Notice: Equatable {
+        let title: String
+        let message: String
     }
 
-    private func handleImport(_ result: Result<[URL], Error>) {
+    var showsPicker = false
+    private(set) var busy = false
+    var notice: Notice?
+
+    @discardableResult
+    func handle(_ result: Result<[URL], Error>, library: Library) -> Task<Void, Never>? {
+        guard !busy else { return nil }
         switch result {
         case .failure(let error):
-            alertTitle = "Could not open file"
-            alertMessage = LibraryDiagnostics.message(for: error, context: "Import failed")
-            showsAlert = true
+            if (error as? CocoaError)?.code != .userCancelled {
+                notice = Notice(title: "Could not open file", message: LibraryDiagnostics.message(for: error, context: "Import failed"))
+            }
+            return nil
         case .success(let urls):
-            guard let url = urls.first, !isImporting else { return }
-            isImporting = true
-            Task {
-                defer { isImporting = false }
+            guard let url = urls.first else { return nil }
+            busy = true
+            // Enter the library's write group before a background transition
+            // can ask it to finish. The file read and lookups run off main.
+            return Task.immediate {
+                defer { busy = false }
                 do {
                     let report = try await library.importSaved(from: url) { batch in
                         Set(Lexicon.shared.rows(batch).map(\.word))
                     }
-                    alertTitle = report.totalEntries == 0 ? "No words found" : "Import complete"
-                    alertMessage = report.totalEntries == 0
-                        ? "The file had a valid Dictio header with no saved word rows."
-                        : report.summary
-                    showsAlert = true
+                    if report.totalEntries == 0 {
+                        notice = Notice(title: "No words found", message: "The file had a valid Dictio header with no saved word rows.")
+                    } else {
+                        notice = Notice(title: "Import complete", message: report.summary)
+                    }
+                } catch SavedImportError.storageUnavailable {
+                    // The library already reports this error.
                 } catch is CancellationError {
                     return
                 } catch {
-                    alertTitle = "Could not import words"
-                    alertMessage = (error as? LocalizedError)?.errorDescription
+                    let message = (error as? LocalizedError)?.errorDescription
                         ?? LibraryDiagnostics.message(for: error, context: "Import failed")
-                    showsAlert = true
+                    notice = Notice(title: "Could not import words", message: message)
                 }
             }
         }
     }
 }
 
-/// Saved words as a spreadsheet file, so that they are not locked in here. Each
+/// Saved words as a spreadsheet/// Saved words as a spreadsheet file, so that they are not locked in here. Each
 /// row names its source, which Wiktionary's licence asks for.
 struct SavedWords: Transferable, Sendable {
     var words: [String]
@@ -107,7 +109,7 @@ struct SavedWords: Transferable, Sendable {
     static func makeCSV(words: [String]) -> String {
         var hits: [String: Hit] = [:]
         hits.reserveCapacity(words.count)
-        let lookupable = words.filter { !$0.contains("\n") && !$0.contains("\r") }
+        let lookupable = words.filter { !$0.contains(where: \.isNewline) }
         var start = 0
         while start < lookupable.count {
             let end = min(start + exportBatchSize, lookupable.count)

@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 
 @MainActor
@@ -6,6 +7,9 @@ final class DictioUITests: XCTestCase {
 
     override func setUp() async throws {
         continueAfterFailure = false
+        if XCUIDevice.shared.orientation != .portrait {
+            XCUIDevice.shared.orientation = .portrait
+        }
         app.launchArguments.append("-isolatedLibrary")
         app.launch()
     }
@@ -25,6 +29,7 @@ final class DictioUITests: XCTestCase {
             save.tap()
         }
         XCTAssertTrue(remove.waitForExistence(timeout: 10))
+        XCTAssertTrue(remove.isSelected)
 
         if app.searchFields.firstMatch.exists {
             app.buttons["Clear text"].tap()
@@ -65,6 +70,35 @@ final class DictioUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["Privacy policy"].firstMatch.isHittable)
     }
 
+    func testPausingHistoryKeepsTheSearchExamplesAndRemembersTheirFold() throws {
+        let field = app.searchFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        try XCTSkipUnless(field.frame.midY > app.frame.midY / 2, "Needs the compact title page")
+        app.buttons["About Dictio"].tap()
+        app.buttons["Privacy & history"].tap()
+        let history = app.switches["Keep recent words"].firstMatch
+        XCTAssertTrue(history.waitForExistence(timeout: 5))
+        history.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+        app.navigationBars["Privacy & history"].buttons.firstMatch.tap()
+        app.buttons["Done"].tap()
+        XCTAssertTrue(app.staticTexts["Recent words are paused."].waitForExistence(timeout: 5))
+        let example = app.buttons.containing(NSPredicate(format: "label CONTAINS 'cr?ss'")).firstMatch
+        XCTAssertTrue(example.waitForExistence(timeout: 3))
+        let patterns = app.buttons["Search patterns"]
+        patterns.tap()
+        XCTAssertTrue(example.waitForNonExistence(timeout: 3))
+        field.tap()
+        app.typeText("serene")
+        XCTAssertTrue(app.buttons["Highlight and save serene"].waitForExistence(timeout: 5))
+        app.buttons["Clear text"].tap()
+        XCTAssertTrue(patterns.waitForExistence(timeout: 4))
+        XCTAssertFalse(example.exists)
+        patterns.tap()
+        example.tap()
+        XCTAssertEqual(field.value as? String, "cr?ss")
+        XCTAssertFalse(app.buttons["Clear recent words"].exists)
+    }
+
     func testClearFromRecentKeepsSavedAndOffersAnotherSearch() {
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 20))
         let clear = app.buttons["Clear recent words"].firstMatch
@@ -101,6 +135,31 @@ final class DictioUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Highlight and save technology"].waitForExistence(timeout: 5))
     }
 
+    func testSavedKeepsTheVisibleWordsAcrossShelvesAndTyping() throws {
+        app.launchArguments.append("-populateSaved")
+        app.launch()
+        let saved = app.buttons["Saved"]
+        XCTAssertTrue(saved.waitForExistence(timeout: 10))
+        saved.tap()
+        let list = app.collectionViews.firstMatch
+        XCTAssertTrue(list.waitForExistence(timeout: 5))
+        let first = list.buttons.firstMatch.label
+        for _ in 0..<2 { list.swipeUp(velocity: .slow) }
+        let visible = list.buttons.allElementsBoundByIndex.filter(\.isHittable)
+        let label = try XCTUnwrap(visible.dropFirst().first).label
+        XCTAssertNotEqual(first, label)
+        let row = list.buttons[label].firstMatch
+        XCTAssertTrue(row.isHittable)
+        app.buttons["Recent"].tap()
+        saved.tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 5) && row.isHittable)
+        app.searchFields.firstMatch.tap()
+        app.typeText("serene")
+        XCTAssertTrue(app.buttons["Highlight and save serene"].waitForExistence(timeout: 5))
+        app.buttons["Clear text"].firstMatch.tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 5) && row.isHittable)
+    }
+
     func testSaveFirstAnswerWithoutNavigating() {
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 20))
         app.typeText("serenity")
@@ -112,10 +171,12 @@ final class DictioUITests: XCTestCase {
         XCTAssertTrue(action.waitForExistence(timeout: 5))
         action.tap()
         XCTAssertTrue(undo.waitForExistence(timeout: 5))
+        XCTAssertEqual(undo.isSelected, !wasSaved)
         XCTAssertTrue(app.keyboards.firstMatch.exists)
         XCTAssertEqual(app.searchFields.firstMatch.value as? String, "serenity")
         undo.tap()
         XCTAssertTrue(action.waitForExistence(timeout: 5))
+        XCTAssertEqual(action.isSelected, wasSaved)
     }
 
     func testUndoRestoresRemovedWordWithoutOpeningIt() {
@@ -143,10 +204,12 @@ final class DictioUITests: XCTestCase {
 
     func testLargeTextFormAnswerAndSavedMenu() {
         app.terminate()
-        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityExtraExtraExtraLarge"]
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", UIContentSizeCategory.accessibilityExtraExtraExtraLarge.rawValue]
         app.launch()
         let field = app.searchFields.firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 10))
+        // A misspelled launch argument silently leaves the default size.
+        XCTAssertGreaterThan(field.frame.height, 60)
         field.tap()
         app.typeText("went")
         let answer = app.buttons.containing(NSPredicate(format: "label CONTAINS 'simple past of go' AND label CONTAINS 'move or travel'")).firstMatch
@@ -188,6 +251,117 @@ final class DictioUITests: XCTestCase {
         XCTAssertTrue(open.waitForNonExistence(timeout: 5))
     }
 
+    func testRotationKeepsTheInlineDefinitionAndTheCurrentSection() {
+        let device = XCUIDevice.shared
+        let original = device.orientation
+        defer { device.orientation = original }
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 15))
+        app.typeText("serene\n")
+        let meaning = app.scrollViews.staticTexts["Calm, peaceful, unruffled."].firstMatch
+        XCTAssertTrue(meaning.waitForExistence(timeout: 5))
+        meaning.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.5)).tap()
+        app.buttons["Collapse definition"].tap()
+        let expand = app.buttons["Expand definition"]
+        XCTAssertTrue(expand.waitForExistence(timeout: 5))
+        device.orientation = .landscapeLeft
+        XCTAssertTrue(expand.waitForExistence(timeout: 5))
+        XCTAssertTrue(expand.isHittable)
+        XCTAssertTrue(app.buttons["Open calm"].isHittable)
+        app.buttons["Jump to section"].firstMatch.tap()
+        app.buttons["Nearby words"].firstMatch.tap()
+        let nearby = app.scrollViews.staticTexts["Nearby words"].firstMatch
+        XCTAssertTrue(nearby.waitForExistence(timeout: 5) && nearby.isHittable)
+        device.orientation = .portrait
+        XCTAssertTrue(nearby.waitForExistence(timeout: 5) && nearby.isHittable)
+        // The taller window can fit some earlier meanings above the heading.
+        // They must not replace the section the reader asked for.
+        device.orientation = .landscapeLeft
+        XCTAssertTrue(nearby.waitForExistence(timeout: 5) && nearby.isHittable)
+    }
+
+    func testRotationKeepsALowerInlineDefinitionInReach() {
+        let device = XCUIDevice.shared
+        defer { device.orientation = .portrait }
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 15))
+        app.typeText("serene\n")
+        let example = app.scrollViews.staticTexts["Her Serene Highness"].firstMatch
+        XCTAssertTrue(example.waitForExistence(timeout: 5))
+        // On a shorter phone the example can start just below the fold.
+        if !example.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        XCTAssertTrue(example.isHittable)
+        example.coordinate(withNormalizedOffset: CGVector(dx: 0.83, dy: 0.5)).tap()
+        let open = app.buttons["Open Highness"].firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout: 5) && open.isHittable)
+        device.orientation = .landscapeLeft
+        XCTAssertTrue(open.waitForExistence(timeout: 5) && open.isHittable)
+        app.buttons["Jump to section"].firstMatch.tap()
+        app.buttons["Nearby words"].firstMatch.tap()
+        device.orientation = .portrait
+        let nearby = app.scrollViews.staticTexts["Nearby words"].firstMatch
+        XCTAssertTrue(nearby.waitForExistence(timeout: 5) && nearby.isHittable)
+    }
+
+    func testDiscardedWidePreviewDoesNotReturnInAFreshLookup() throws {
+        let device = XCUIDevice.shared
+        defer { device.orientation = .portrait }
+        let field = app.searchFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        try XCTSkipUnless(field.frame.midY > app.frame.midY / 2, "Needs a compact portrait layout")
+        app.typeText("serene")
+        let result = app.buttons.containing(NSPredicate(format: "label BEGINSWITH 'serene,'")).firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout: 5))
+        device.orientation = .landscapeLeft
+        if field.waitForExistence(timeout: 3) {
+            try XCTSkipIf(field.frame.midY > app.frame.midY / 2, "Needs a wide landscape layout")
+        }
+        let meaning = app.scrollViews.staticTexts["Calm, peaceful, unruffled."].firstMatch
+        XCTAssertTrue(meaning.waitForExistence(timeout: 5))
+        meaning.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.5)).tap()
+        let open = app.buttons["Open calm"]
+        XCTAssertTrue(open.waitForExistence(timeout: 5))
+
+        device.orientation = .portrait
+        XCTAssertTrue(result.waitForExistence(timeout: 5))
+        app.buttons["Clear text"].firstMatch.tap()
+        field.tap()
+        app.typeText("serene\n")
+        XCTAssertTrue(meaning.waitForExistence(timeout: 5))
+        XCTAssertFalse(open.exists)
+    }
+
+    func testPreviewFollowsTypingAgainAfterReturningInPortrait() throws {
+        let device = XCUIDevice.shared
+        let original = device.orientation
+        defer { device.orientation = original }
+        let field = app.searchFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        try XCTSkipUnless(field.frame.midY > app.frame.midY / 2, "Needs a compact portrait layout")
+        app.typeText("serene")
+        XCTAssertTrue(app.buttons["Highlight and save serene"].waitForExistence(timeout: 5))
+        device.orientation = .landscapeLeft
+        if field.waitForExistence(timeout: 3) {
+            try XCTSkipIf(field.frame.midY > app.frame.midY / 2, "Needs a wide landscape layout")
+        }
+        let meaning = app.scrollViews.staticTexts["Calm, peaceful, unruffled."].firstMatch
+        XCTAssertTrue(meaning.waitForExistence(timeout: 5))
+        meaning.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.5)).tap()
+        let open = app.buttons["Open calm"]
+        XCTAssertTrue(open.waitForExistence(timeout: 5))
+        open.tap()
+        XCTAssertTrue(app.scrollViews.staticTexts["calm"].firstMatch.waitForExistence(timeout: 5))
+        device.orientation = .portrait
+        app.navigationBars.buttons["Back"].firstMatch.tap()
+        XCTAssertTrue(open.waitForExistence(timeout: 5))
+        device.orientation = .landscapeLeft
+        XCTAssertTrue(open.waitForExistence(timeout: 5))
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        app.buttons["Clear text"].firstMatch.tap()
+        app.typeText("serenity")
+        XCTAssertEqual(field.value as? String, "serenity")
+        XCTAssertTrue(app.scrollViews.staticTexts["serenity"].firstMatch.waitForExistence(timeout: 5))
+    }
+
     func testSubmitLeadingWildcardOpensTheBestMatch() {
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 20))
         app.typeText("*ology\n")
@@ -199,6 +373,18 @@ final class DictioUITests: XCTestCase {
             XCTAssertTrue(app.buttons["Highlight and save serene"].waitForExistence(timeout: 5)
                           || app.buttons["Remove highlight from serene"].exists)
         }
+    }
+
+    func testDeletingLettersKeepsTheNewBestAnswerAtTheTop() {
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 20))
+        app.typeText("said")
+        XCTAssertTrue(app.buttons["Highlight and save said"].waitForExistence(timeout: 5))
+        // "said" moves down the list when the search broadens to "s".
+        app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 3))
+        let best = app.buttons["Highlight and save S"].firstMatch
+        XCTAssertTrue(best.waitForExistence(timeout: 5))
+        XCTAssertTrue(best.isHittable)
+        XCTAssertEqual(app.searchFields.firstMatch.value as? String, "s")
     }
 
     func testTheBestMatchIsInFullView() {
@@ -221,25 +407,172 @@ final class DictioUITests: XCTestCase {
     func testRelatedWordOpensAndReturnsToTheSameDefinition() throws {
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 20))
         app.typeText("serene\n")
+        let more = app.buttons["16 more"].firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+        more.tap()
+        let revealed = app.buttons["Similar: equanimitable"].firstMatch
+        XCTAssertTrue(revealed.waitForExistence(timeout: 5))
         let related = app.buttons["Similar: calm"].firstMatch
         XCTAssertTrue(related.waitForExistence(timeout: 5))
         related.tap()
         XCTAssertTrue(app.scrollViews.staticTexts["calm"].firstMatch.waitForExistence(timeout: 5))
         app.navigationBars.buttons["Back"].firstMatch.tap()
         XCTAssertTrue(related.waitForExistence(timeout: 5))
+        XCTAssertTrue(revealed.isHittable)
         XCTAssertTrue(app.staticTexts["Calm, peaceful, unruffled."].firstMatch.isHittable)
+    }
+
+    func testSectionJumpsAfterExpandingLongEntry() throws {
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 20))
+        app.typeText("run\n")
+        let menu = app.buttons["Jump to section"].firstMatch
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+
+        func jump(_ title: String, expecting text: String) {
+            menu.tap()
+            let item = app.buttons[title].firstMatch
+            XCTAssertTrue(item.waitForExistence(timeout: 4))
+            item.tap()
+            let target = app.scrollViews.staticTexts[text].firstMatch
+            XCTAssertTrue(target.waitForExistence(timeout: 5))
+            XCTAssertTrue(target.isHittable)
+        }
+
+        jump("Thesaurus", expecting: "Thesaurus")
+        let save = app.buttons["Highlight and save"]
+        XCTAssertTrue(save.isHittable)
+        save.tap()
+        let remove = app.buttons["Remove highlight"]
+        XCTAssertTrue(remove.waitForExistence(timeout: 5))
+        XCTAssertTrue(remove.isSelected)
+        XCTAssertTrue(app.scrollViews.staticTexts["Thesaurus"].firstMatch.isHittable)
+        remove.tap()
+        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        XCTAssertFalse(save.isSelected)
+        jump("Top of entry", expecting: "To move swiftly.")
+        let expand = app.buttons["54 more meanings"].firstMatch
+        for _ in 0..<4 {
+            if expand.exists && expand.isHittable { break }
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.54, dy: 0.72))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.54, dy: 0.32))
+            start.press(forDuration: 0.04, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
+        XCTAssertTrue(expand.isHittable)
+        // Bring the control well above the lower edge. The first newly
+        // revealed sub-meaning belongs to sense 1, several rows earlier.
+        let window = app.frame
+        let position = (expand.frame.midY - window.minY) / window.height
+        if position > 0.34 {
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.83, dy: position))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.83, dy: 0.29))
+            start.press(forDuration: 0.04, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.25)
+        }
+        XCTAssertTrue(expand.isHittable)
+        expand.tap()
+        let firstNewMeaning = app.scrollViews.staticTexts.matching(
+            NSPredicate(format: "label CONTAINS %@", "To cover (a course or a distance) by running.")
+        ).firstMatch
+        XCTAssertTrue(firstNewMeaning.waitForExistence(timeout: 5) && firstNewMeaning.isHittable)
+        jump("Origin", expecting: "Origin")
+        jump("Nearby words", expecting: "Nearby words")
+        jump("Top of entry", expecting: "To move swiftly.")
+    }
+
+    func testWideBackRestoresThePassageEvenWhenASavedWordMovesToTheFront() throws {
+        let field = app.searchFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        try XCTSkipUnless(field.frame.midY < app.frame.midY / 2)
+        field.tap()
+        app.typeText("serene")
+        let save = app.buttons["Highlight and save serene"]
+        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        save.tap()
+        app.buttons["Clear text"].firstMatch.tap()
+        app.buttons["Saved"].tap()
+        let meaning = app.scrollViews.staticTexts["Calm, peaceful, unruffled."].firstMatch
+        XCTAssertTrue(meaning.waitForExistence(timeout: 5))
+        meaning.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.5)).tap()
+        let open = app.buttons["Open calm"]
+        XCTAssertTrue(open.waitForExistence(timeout: 5))
+        open.tap()
+        let highlight = app.buttons["Highlight and save"]
+        XCTAssertTrue(highlight.waitForExistence(timeout: 5))
+        highlight.tap()
+        XCTAssertTrue(app.buttons["Remove highlight"].waitForExistence(timeout: 5))
+        app.navigationBars.buttons["Back"].firstMatch.tap()
+        XCTAssertTrue(open.waitForExistence(timeout: 5))
+        XCTAssertTrue(open.isHittable)
+        app.buttons["Recent"].tap()
+        XCTAssertTrue(app.scrollViews.staticTexts["calm"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons.containing(NSPredicate(format: "label BEGINSWITH 'serene,'")).firstMatch.exists)
+    }
+
+    func testWidePreviewDoesNotRecordTyping() throws {
+        let field = app.searchFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        try XCTSkipUnless(field.frame.midY < app.frame.midY / 2)
+        field.tap()
+        app.typeText("serene")
+        let article = app.scrollViews.staticTexts["Her Serene Highness"].firstMatch
+        XCTAssertTrue(article.waitForExistence(timeout: 5))
+        app.typeKey(.command, modifierFlags: [])
+        app.typeKey("f", modifierFlags: .command)
+        XCTAssertEqual(field.value as? String, "serene")
+        app.buttons["Clear text"].firstMatch.tap()
+        XCTAssertTrue(article.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Clear recent words"].exists)
+        app.typeText("serene\n")
+        XCTAssertTrue(article.waitForExistence(timeout: 5))
+        app.buttons["Clear text"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Clear recent words"].waitForExistence(timeout: 5))
+    }
+
+    func testWideBackReturnsToTheSourceAfterEditingTheSidebar() throws {
+        let field = app.searchFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        try XCTSkipUnless(field.frame.midY < app.frame.midY / 2)
+        field.tap()
+        app.typeText("serene")
+        let meaning = app.scrollViews.staticTexts["Calm, peaceful, unruffled."].firstMatch
+        XCTAssertTrue(meaning.waitForExistence(timeout: 5))
+        meaning.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.5)).tap()
+        let open = app.buttons["Open calm"]
+        XCTAssertTrue(open.waitForExistence(timeout: 5))
+        open.tap()
+        XCTAssertTrue(app.scrollViews.staticTexts["calm"].firstMatch.waitForExistence(timeout: 5))
+        app.buttons["Clear text"].firstMatch.tap()
+        app.navigationBars.buttons["Back"].firstMatch.tap()
+        XCTAssertTrue(open.waitForExistence(timeout: 5))
+        XCTAssertTrue(open.isHittable)
+        field.tap()
+        app.typeText("serenity")
+        XCTAssertTrue(app.scrollViews.staticTexts["serenity"].firstMatch.waitForExistence(timeout: 5))
+    }
+
+    func testWidePatternExampleKeepsTheKeyboardReady() throws {
+        let field = app.searchFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        try XCTSkipUnless(field.frame.midY < app.frame.midY / 2)
+        app.buttons.containing(NSPredicate(format: "label BEGINSWITH 'cr?ss'")).firstMatch.tap()
+        XCTAssertEqual(field.value as? String, "cr?ss")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        app.typeText("ing")
+        XCTAssertEqual(field.value as? String, "cr?ssing")
     }
 
     func testAccessibilityAudit() throws {
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 20))
         app.typeText("run\n")
         XCTAssertTrue(app.staticTexts["run"].firstMatch.waitForExistence(timeout: 10))
-        try app.performAccessibilityAudit(for: [.contrast, .dynamicType, .elementDetection, .sufficientElementDescription, .trait]) { issue in
-            let frame = issue.element?.frame ?? .zero
-            print("Audit: \(issue.compactDescription) \(issue.element?.label ?? "") \(frame)")
-            // iOS fades whatever scrolls behind its toolbars, on purpose.
-            let faded = frame.maxY > self.app.frame.maxY - 150 || frame.minY < 120
-            return issue.auditType == .contrast && faded
+        XCTAssertTrue(app.staticTexts["To move swiftly."].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Highlight and save"].waitForExistence(timeout: 5))
+        let viewport = app.scrollViews.containing(.staticText, identifier: "To move swiftly.").firstMatch.frame
+        try app.performAccessibilityAudit(for: [.contrast]) { issue in
+            // The audit also checks preloaded rows behind the reading bar.
+            // Only exclude nodes that have no visible area to sample.
+            guard let element = issue.element, !element.frame.isEmpty else { return false }
+            return !element.isHittable && !viewport.intersects(element.frame)
         }
+        try app.performAccessibilityAudit(for: [.dynamicType, .elementDetection, .sufficientElementDescription, .trait])
     }
 }

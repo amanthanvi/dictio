@@ -236,6 +236,30 @@ struct TextTests {
         #expect(words.map { WordText.startsSentence($0, in: text) } == [true, false, true, false, false, false])
     }
 
+    @Test func unicodeWordsKeepGraphemeSemantics() {
+        let cases: [(String, [String])] = [
+            (
+                "cafe\u{301} “isn’t” 2026年 co‑op 😀 naïve 𐐀-word a--b",
+                ["café", "isn’t", "2026年", "co", "op", "naïve", "𐐀-word", "a", "b"]
+            ),
+            ("\u{093F}n\u{0308}", ["n\u{0308}"]),
+            ("a--b rock-'n'-roll 'quoted' -lead trail-", ["a", "b", "rock", "n", "roll", "quoted", "lead", "trail"]),
+            ("1\u{FE0F}\u{20E3} Ⅷ ½ ٣", ["1\u{FE0F}\u{20E3}", "Ⅷ", "½", "٣"]),
+            ("क्ष कि नमस्ते", ["क्ष", "कि", "नमस्ते"]),
+            ("🇺🇸 👨‍👩‍👧‍👦 😀", []),
+        ]
+        for (text, expected) in cases {
+            let words = WordText.words(in: text)
+            #expect(words.map { String(text[$0]) } == expected, "\(text.debugDescription)")
+            let utf16 = WordText.utf16Ranges(for: words, in: text)
+            let units = Array(text.utf16)
+            #expect(utf16.count == words.count)
+            for (word, range) in zip(words, utf16) {
+                #expect(String(decoding: units[range], as: UTF16.self) == String(text[word]))
+            }
+        }
+    }
+
     @Test func exportQuotesCommasAndQuotes() {
         let csv = SavedWords(words: ["ephemeral", "no such \"word\""]).csv
         #expect(csv.hasPrefix("word,part of speech,meaning,source\r\n\"ephemeral\",\"adjective\","))

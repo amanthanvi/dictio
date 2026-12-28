@@ -4,15 +4,27 @@ import SwiftUI
 /// The contents of an entry page, shared by the app and its action extension.
 struct EntryView: View {
     let plan: EntryPlan
+    var newSearch: (() -> Void)?
     var headingVisibility: ((Bool) -> Void)?
     /// Opens an exact headword. `stay` keeps a form such as "went" on its own page.
     var open: (_ word: String, _ stay: Bool) -> Void
 
-    @State private var state = EntryState()
+    @State private var state: EntryState
+
+    init(
+        plan: EntryPlan, newSearch: (() -> Void)? = nil, headingVisibility: ((Bool) -> Void)? = nil,
+        open: @escaping (String, Bool) -> Void
+    ) {
+        self.plan = plan
+        self.newSearch = newSearch
+        self.headingVisibility = headingVisibility
+        self.open = open
+        _state = State(initialValue: EntryState(plan: plan))
+    }
 
     var body: some View {
-        state.updateCallbacks(word: plan.page.word, headingVisibility: headingVisibility, open: open)
-        return EntryArticleView(plan: plan, state: state)
+        state.updateCallbacks(plan: plan, headingVisibility: headingVisibility, newSearch: newSearch, open: open)
+        return EntryArticleView(plan: plan, state: state, showsReadingBar: newSearch != nil, toolbarMenu: newSearch == nil && headingVisibility != nil)
             .equatable()
     }
 }
@@ -20,57 +32,142 @@ struct EntryView: View {
 private struct EntryArticleView: View, Equatable {
     let plan: EntryPlan
     let state: EntryState
+    let showsReadingBar: Bool
+    let toolbarMenu: Bool
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.plan === rhs.plan && lhs.state === rhs.state
+        lhs.plan === rhs.plan && lhs.state === rhs.state && lhs.showsReadingBar == rhs.showsReadingBar && lhs.toolbarMenu == rhs.toolbarMenu
     }
 
     var body: some View {
         let visible = plan.visibleBlocks
-        let opening = visible.prefix(10)
+        // Keep the opening senses mounted during a Dynamic Type reflow.
+        // The first screen of "run" includes its heading and eight senses.
+        // A full-height iPad can show two parts of speech.
+        let opening = visible.prefix(showsReadingBar ? 9 : 20)
         ScrollViewReader { scroll in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    // Keep the opening together during Dynamic Type changes. Even
-                    // when a part expands, only this small prefix is eager.
+            VStack(spacing: 0) {
+                ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
-                        HeaderBlockView(page: plan.page, state: state)
-                        ForEach(opening) { block in
-                            PlanBlockView(block: block, pageWord: plan.page.word, state: state)
+                        // Keep the top anchor reachable even when the opening is
+                        // far offscreen. The unbounded part of the article is lazy.
+                        VStack(alignment: .leading, spacing: 0) {
+                            HeaderBlockView(plan: plan, state: state, menu: showsReadingBar || toolbarMenu ? nil : scroll)
+                                .id(EntryPlan.top)
+                            ForEach(opening) { block in
+                                PlanBlockView(block: block, pageWord: plan.page.word, state: state)
+                            }
                         }
+                        .scrollTargetLayout()
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(visible.dropFirst(opening.count)) { block in
+                                PlanBlockView(block: block, pageWord: plan.page.word, state: state)
+                            }
+                            NeighboursBlockView(page: plan.page, state: state).id(EntryPlan.neighbours)
+                            SourceBlockView(page: plan.page)
+                        }
+                        .scrollTargetLayout()
                     }
-                    ForEach(visible.dropFirst(opening.count)) { block in
-                        PlanBlockView(block: block, pageWord: plan.page.word, state: state)
-                    }
-                    NeighboursBlockView(page: plan.page, state: state)
-                    SourceBlockView(page: plan.page)
+                    .frame(maxWidth: 640, alignment: .leading)
+                    .padding(.horizontal, 20)
+                    .frame(maxWidth: .infinity)
                 }
-                .frame(maxWidth: 640, alignment: .leading)
-                .padding(.horizontal, 20)
-                .frame(maxWidth: .infinity)
+                .scrollDismissesKeyboard(.immediately)
+                .scrollEdgeEffectHidden(true, for: .top)
+                .clipped()
+                .onChange(of: visible.count) {
+                    // A newly revealed sub-meaning may precede several
+                    // already visible senses. Wait for its row to exist.
+                    if let target = state.foldTarget {
+                        state.foldTarget = nil
+                        scroll.scrollTo(target)
+                    }
+                }
+                .onScrollTargetVisibilityChange(idType: Int.self, threshold: 0.05) { ids in
+                    // A fresh navigation stack first reports the top of the
+                    // article, before it applies the requested scroll.
+                    if let target = state.restoreAnchor {
+                        guard ids.contains(target) else { return }
+                        state.restoreAnchor = nil
+                    }
+                    plan.noteVisibleBlocks(ids)
+                }
+                .onScrollPhaseChange { _, phase in
+                    if phase == .interacting {
+                        state.restoreAnchor = nil
+                        plan.sectionAnchor = nil
+                    }
+                }
+                .onScrollGeometryChange(for: CGSize.self) { $0.containerSize } action: { old, new in
+                    guard new.height < old.height else { return }
+                    if let target = state.restoreAnchor ?? plan.sectionAnchor {
+                        scroll.scrollTo(target, anchor: .top)
+                    } else if let source = plan.preview.visibleSource {
+                        // Smaller phones keep the same stack through rotation.
+                        scroll.scrollTo(source)
+                    }
+                }
+                .onAppear {
+                    if let target = state.restoreAnchor {
+                        scroll.scrollTo(target, anchor: .top)
+                    }
+                }
+                .background {
+                    PreviewScroller(preview: state.preview, scroll: scroll)
+                }
+                .overlay(alignment: .bottom) {
+                    ReadingNotice(notice: plan.notice)
+                }
+                if showsReadingBar {
+                    ReadingBar(plan: plan, scroll: scroll) { state.newSearch?() }
+                }
             }
-            .background {
-                PreviewScroller(preview: state.preview, scroll: scroll)
-            }
-            .overlay(alignment: .bottom) {
-                MissingNotice(notice: state.notice)
+            .toolbar {
+                if toolbarMenu {
+                    ToolbarItem(placement: .topBarTrailing) { SectionMenu(plan: plan, scroll: scroll) }
+                }
             }
         }
+        .environment(plan.expandedWords)
         .id(ObjectIdentifier(plan))
     }
 }
 
 @MainActor
 private final class EntryState {
-    let notice = Notice()
-    let preview = PreviewStore()
+    // Callbacks belong to the mounted view. The reading state belongs to
+    // the route, even when rotation replaces the whole navigation stack.
+    private var plan: EntryPlan
+    var restoreAnchor: Int?
+    var foldTarget: Int?
+    var preview: PreviewStore { plan.preview }
 
-    private var pageWord = ""
+    init(plan: EntryPlan) {
+        self.plan = plan
+        // A shorter window may fit only part of the old viewport. Favor
+        // the sentence being looked up, unless the reader scrolled past it.
+        if let section = plan.sectionAnchor {
+            restoreAnchor = section
+        } else if let source = plan.preview.visibleSource,
+           let owner = plan.blocks.first(where: { block in
+               if case .sense(let item, _) = block.kind { return item.id == source.sense }
+               return false
+           }) {
+            restoreAnchor = owner.id
+        } else if plan.readingAnchor != EntryPlan.top {
+            restoreAnchor = plan.readingAnchor
+        }
+    }
     private var headingVisibilityHandler: ((Bool) -> Void)?
+    private(set) var newSearch: (() -> Void)?
     private var openHandler: ((_ word: String, _ stay: Bool) -> Void)?
 
-    func updateCallbacks(word: String, headingVisibility: ((Bool) -> Void)?, open: @escaping (_ word: String, _ stay: Bool) -> Void) {
-        pageWord = word
+    func updateCallbacks(
+        plan: EntryPlan, headingVisibility: ((Bool) -> Void)?, newSearch: (() -> Void)?,
+        open: @escaping (_ word: String, _ stay: Bool) -> Void
+    ) {
+        self.newSearch = newSearch
+        self.plan = plan
         headingVisibilityHandler = headingVisibility
         openHandler = open
     }
@@ -83,11 +180,14 @@ private final class EntryState {
         openHandler?(word, stay)
     }
 
-    func togglePart(_ fold: FoldState) {
+    func togglePart(_ fold: FoldState, button: Int) {
+        plan.sectionAnchor = nil
         if fold.isExpanded {
+            foldTarget = button
             fold.isExpanded = false
             preview.clearIfOwned(by: fold.foldedSenseIDs)
         } else {
+            foldTarget = plan.blocks.first { $0.hiddenBy === fold }?.id
             fold.isExpanded = true
         }
     }
@@ -97,6 +197,7 @@ private final class EntryState {
     }
 
     func tapWord(_ source: ProseID, _ text: String, _ sentenceStart: Bool, _ index: Int) {
+        plan.sectionAnchor = nil
         if preview.current?.source == source, preview.current?.index == index {
             preview.clear()
             return
@@ -115,13 +216,13 @@ private final class EntryState {
     }
 
     private func resolve(_ text: String, _ sentenceStart: Bool) -> String? {
-        if notice.word != nil { notice.word = nil }
+        plan.notice.message = nil
         guard let word = Lexicon.shared.resolve(text, maybeStart: sentenceStart) else {
-            notice.word = text
+            plan.notice.message = "No entry for “\(text)”"
             AccessibilityNotification.Announcement("No entry for \(text)").post()
             return nil
         }
-        return word == pageWord ? nil : word
+        return word == plan.page.word ? nil : word
     }
 }
 
@@ -133,8 +234,60 @@ final class FoldState {
 
 @MainActor
 final class EntryPlan {
+    let notice = EntryNotice()
+    let preview = PreviewStore()
+    private(set) var readingAnchor = EntryPlan.top
+    var sectionAnchor: Int?
+    let expandedWords = ExpandedRelatedWords()
     let page: Page
     let blocks: [PlanBlock]
+
+    nonisolated static let top = -1
+    nonisolated static let neighbours = -2
+
+    /// A jump near the end can leave several earlier blocks on screen.
+    /// Keep the chosen heading through resizes until it leaves the viewport.
+    func noteVisibleBlocks(_ ids: [Int]) {
+        guard let first = ids.first else { return }
+        readingAnchor = first
+        if let sectionAnchor, !ids.contains(sectionAnchor) { self.sectionAnchor = nil }
+    }
+
+    struct Section: Identifiable {
+        let id: Int
+        let title: String
+    }
+
+    // Index the structural blocks, never a row offset. Expanding a part or
+    // showing an inline definition cannot change where a shortcut lands.
+    lazy var sections: [Section] = {
+        var result: [Section] = []
+        var number = 1
+        var numberedHeading: Int?
+        for block in blocks {
+            let label: String
+            switch block.kind {
+            case .homographHeader(let next):
+                number = next
+                numberedHeading = block.id
+                continue
+            case .partHeader(let part, _): label = part.pos.capitalized
+            case .origin: label = "Origin"
+            case .thesaurusHeader:
+                result.append(Section(id: block.id, title: "Thesaurus"))
+                continue
+            default: continue
+            }
+            // Show the numbered heading with the first part of each spelling.
+            let title = page.entry.words.count > 1 ? "\(label) · \(number)" : label
+            result.append(Section(id: numberedHeading ?? block.id, title: title))
+            numberedHeading = nil
+        }
+        if !page.before.isEmpty || !page.after.isEmpty {
+            result.append(Section(id: EntryPlan.neighbours, title: "Nearby words"))
+        }
+        return result
+    }()
 
     // Keep a constant number of views per ForEach element so LazyVStack can
     // skip the rest of a long entry. The block identities survive folding.
@@ -315,38 +468,44 @@ private struct PlanBlockView: View {
 
         case .partHeader(let part, let topPadding):
             VStack(alignment: .leading, spacing: 4) {
-                Text("\(Text(part.pos).font(.headline))\(part.forms.isEmpty ? "" : "   ")\(Text(part.forms.joined(separator: ", ")).font(.subheadline).foregroundStyle(Color.quiet))")
+                Divider().padding(.bottom, 8)
+                Text("\(Text(part.pos).font(.headline.bold()))\(part.forms.isEmpty ? "" : "   ")\(Text(part.forms.joined(separator: ", ")).font(.subheadline).foregroundStyle(Color.quiet))")
                     .accessibilityAddTraits(.isHeader)
                 if !part.ipa.isEmpty { PronunciationLine(ipa: part.ipa) }
             }
-            .padding(.top, topPadding)
+            .padding(.top, min(20, topPadding))
 
         case .sense(let item, let foldState):
-            SenseRowView(item: item, foldState: foldState, state: state)
+            SenseRowView(block: block.id, item: item, foldState: foldState, state: state)
                 .equatable()
 
         case .moreMeanings(let fold, let folded):
             MoreMeaningsButton(fold: fold, folded: folded) {
-                state.togglePart(fold)
+                withTransaction(Transaction(animation: nil)) { state.togglePart(fold, button: block.id) }
             }
 
         case .relatedGroup(let group):
-            RelatedGroupView(group: group, state: state)
+            RelatedGroupView(block: block.id, group: group, state: state)
                 .padding(.top, 18)
 
         case .origin(let text):
             VStack(alignment: .leading, spacing: 6) {
+                Divider().padding(.bottom, 8)
                 Text("Origin").font(.headline).accessibilityAddTraits(.isHeader)
                 Text(text).font(.callout).foregroundStyle(Color.quiet).textSelection(.enabled)
             }
             .padding(.top, 28)
 
         case .thesaurusHeader:
-            Text("Thesaurus").font(.title3.bold()).accessibilityAddTraits(.isHeader).padding(.top, 44)
+            VStack(alignment: .leading, spacing: 10) {
+                Rectangle().frame(height: 1.5)
+                Text("Thesaurus").font(.headword(26, relativeTo: .title2)).accessibilityAddTraits(.isHeader)
+            }
+            .padding(.top, 32)
 
         case .moreThesaurus(let fold, let remaining):
             MoreThesaurusButton(fold: fold, remaining: remaining) {
-                state.expandThesaurus(fold)
+                withTransaction(Transaction(animation: nil)) { state.expandThesaurus(fold) }
             }
         }
     }
@@ -393,8 +552,10 @@ private struct MoreThesaurusButton: View {
 // MARK: Header
 
 private struct HeaderBlockView: View {
-    let page: Page
+    let plan: EntryPlan
     let state: EntryState
+    let menu: ScrollViewProxy?
+    private var page: Page { plan.page }
 
     var body: some View {
         let entry = page.entry
@@ -412,16 +573,22 @@ private struct HeaderBlockView: View {
                 .font(.subheadline)
                 .foregroundStyle(Color.quiet)
             }
-            SavedHeadword(word: page.word)
-                .accessibilityAddTraits(.isHeader)
-                .onScrollVisibilityChange(threshold: 0.1) { visible in
-                    state.reportHeadingVisibility(visible)
+            HStack(alignment: .top, spacing: 8) {
+                SavedHeadword(word: page.word)
+                    .accessibilityAddTraits(.isHeader)
+                    .onScrollVisibilityChange(threshold: 0.1) { visible in
+                        state.reportHeadingVisibility(visible)
+                    }
+                if let menu {
+                    Spacer(minLength: 0)
+                    SectionMenu(plan: plan, scroll: menu)
                 }
+            }
             if !entry.ipa.isEmpty {
                 PronunciationLine(ipa: entry.ipa)
             }
             if !page.lookalikes.isEmpty {
-                RelatedWords(title: "See also", words: page.lookalikes) { state.openExact($0) }
+                RelatedWords(block: EntryPlan.top, title: "See also", words: page.lookalikes) { state.openExact($0) }
             }
             ForEach(entry.also, id: \.self) { link in
                 jump("Also \(link.text)", to: link.word).font(.subheadline).foregroundStyle(Color.quiet)
@@ -436,7 +603,7 @@ private struct HeaderBlockView: View {
                 Text(title).multilineTextAlignment(.leading)
                 Image(systemName: "chevron.forward").imageScale(.small).accessibilityHidden(true)
             }
-            .frame(minHeight: 32)
+            .frame(minHeight: 44)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
@@ -446,13 +613,14 @@ private struct HeaderBlockView: View {
 // MARK: Meanings
 
 private struct SenseRowView: View, Equatable {
+    let block: Int
     let item: SenseItem
     /// Only non-nil when expanding the part changes this sense's mark or top padding.
     let foldState: FoldState?
     let state: EntryState
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.item.id == rhs.item.id
+        lhs.block == rhs.block && lhs.item.id == rhs.item.id
             && lhs.foldState === rhs.foldState
             && lhs.state === rhs.state
     }
@@ -464,48 +632,26 @@ private struct SenseRowView: View, Equatable {
         let sense = item.sense
         HStack(alignment: .firstTextBaseline, spacing: 0) {
             Text(mark)
-                .font(.subheadline.monospacedDigit())
-                .foregroundStyle(Color.quiet)
+                .font(.subheadline.monospacedDigit().weight(item.depth == 0 ? .bold : .medium))
+                .fixedSize()
+                .foregroundStyle(item.depth == 0 ? Color.primary : .quiet)
+                .padding(.trailing, 8)
                 .frame(minWidth: item.depth == 0 ? 30 : 24, alignment: .leading)
-            if sense.similar.isEmpty && sense.opposite.isEmpty {
-                passage(sense)
-            } else {
-                VStack(alignment: .leading, spacing: 6) {
-                    passage(sense)
-                    if !sense.similar.isEmpty {
-                        RelatedWords(title: "Similar", words: sense.similar) { state.tappedRelated($0) }
-                    }
-                    if !sense.opposite.isEmpty {
-                        RelatedWords(title: "Opposite", words: sense.opposite) { state.tappedRelated($0) }
-                    }
-                }
-            }
-        }
-        .padding(.leading, item.depth == 0 ? 0 : 30 + CGFloat(item.depth - 1) * 24)
-        .padding(.top, topPadding)
-    }
-
-    private func passage(_ sense: Sense) -> some View {
-        glossAndExamples(sense)
-    }
-
-    @ViewBuilder
-    private func glossAndExamples(_ sense: Sense) -> some View {
-        if sense.examples.isEmpty {
-            prose(sense.gloss, exampleIndex: -1, label: sense.label, gloss: sense.gloss)
-        } else if sense.examples.count == 1 {
-            VStack(alignment: .leading, spacing: 6) {
-                prose(sense.gloss, exampleIndex: -1, label: sense.label, gloss: sense.gloss)
-                prose(sense.examples[0], exampleIndex: 0, example: true, gloss: sense.gloss)
-            }
-        } else {
             VStack(alignment: .leading, spacing: 6) {
                 prose(sense.gloss, exampleIndex: -1, label: sense.label, gloss: sense.gloss)
                 ForEach(sense.examples.indices, id: \.self) { offset in
                     prose(sense.examples[offset], exampleIndex: offset, example: true, gloss: sense.gloss)
                 }
+                if !sense.similar.isEmpty {
+                    RelatedWords(block: block, title: "Similar", words: sense.similar) { state.tappedRelated($0) }
+                }
+                if !sense.opposite.isEmpty {
+                    RelatedWords(block: block, title: "Opposite", words: sense.opposite) { state.tappedRelated($0) }
+                }
             }
         }
+        .padding(.leading, item.depth == 0 ? 0 : 24 + CGFloat(min(item.depth - 1, 2)) * 18)
+        .padding(.top, topPadding)
     }
 
     private func prose(_ text: String, exampleIndex: Int, label: String = "", example: Bool = false, gloss: String) -> some View {
@@ -524,19 +670,20 @@ private struct SenseRowView: View, Equatable {
             label: label,
             text: text,
             example: example,
+            copyActions: copyActions,
             slot: preview.slot(for: id),
             preview: preview,
             onTap: state.tapWord,
             onOpen: { state.openExact($0) }
         )
         .equatable()
-        .environment(\.proseCopyActions, copyActions)
     }
 }
 
 // MARK: Related words
 
 private struct RelatedGroupView: View {
+    let block: Int
     let group: Related
     let state: EntryState
 
@@ -556,16 +703,17 @@ private struct RelatedGroupView: View {
             }
             let general = group.gloss.isEmpty
             if !group.similar.isEmpty {
-                RelatedWords(title: general ? "Also similar" : "Similar", words: group.similar) { state.tappedRelated($0) }
+                RelatedWords(block: block, title: general ? "Also similar" : "Similar", words: group.similar) { state.tappedRelated($0) }
             }
             if !group.opposite.isEmpty {
-                RelatedWords(title: general ? "Also opposite" : "Opposite", words: group.opposite) { state.tappedRelated($0) }
+                RelatedWords(block: block, title: general ? "Also opposite" : "Opposite", words: group.opposite) { state.tappedRelated($0) }
             }
         }
     }
 }
 
 private struct NeighboursBlockView: View {
+    @Environment(Library.self) private var library
     let page: Page
     let state: EntryState
 
@@ -574,7 +722,9 @@ private struct NeighboursBlockView: View {
             VStack(alignment: .leading, spacing: 0) {
                 Text("Nearby words").font(.title3.bold()).padding(.bottom, 6).accessibilityAddTraits(.isHeader)
                 ForEach(page.before, id: \.self, content: neighbourButton)
-                Text(page.word).fontWeight(.bold).frame(minHeight: 44).accessibilityHidden(true)
+                Headword(word: page.word, size: 18, style: .body, saved: library.isSaved(page.word))
+                    .frame(minHeight: 44)
+                    .accessibilityLabel("Current word, \(page.word)")
                 ForEach(page.after, id: \.self, content: neighbourButton)
             }
             .padding(.top, 44)
@@ -583,7 +733,15 @@ private struct NeighboursBlockView: View {
 
     private func neighbourButton(_ word: String) -> some View {
         Button { state.openExact(word) } label: {
-            Text(word).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(.rect)
+            Group {
+                if library.isSaved(word) {
+                    Headword(word: word, size: 17, style: .body, saved: true)
+                } else {
+                    Text(word)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(.rect)
         }
         .buttonStyle(.plain)
     }
@@ -610,6 +768,109 @@ private struct SourceBlockView: View {
     }
 }
 
+/// A lookup always starts at the same thumb position, outside the reading
+/// viewport. The index remains available after scrolling a long article.
+private struct ReadingBar: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let plan: EntryPlan
+    let scroll: ScrollViewProxy
+    let newSearch: () -> Void
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Button(action: newSearch) {
+                HStack(spacing: 9) {
+                    Image(systemName: "magnifyingglass")
+                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                    if !typeSize.isAccessibilitySize {
+                        Text("Look up a word").foregroundStyle(Color.quiet).lineLimit(2)
+                    } else if typeSize <= .accessibility2 {
+                        Text("Search").foregroundStyle(Color.quiet)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 16)
+                .frame(minHeight: 48)
+                .background(Color(.secondarySystemBackground), in: .capsule)
+                .contentShape(.capsule)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("New search")
+            .keyboardShortcut("f")
+            SectionMenu(plan: plan, scroll: scroll)
+            EntrySaveButton(word: plan.page.word)
+                .frame(width: 48, height: 48)
+        }
+        .padding(.vertical, 8)
+        .padding(.leading, 16)
+        .padding(.trailing, 10)
+        .background(.background)
+        .overlay(alignment: .top) { Divider() }
+    }
+}
+
+/// The highlighter has no filled SF Symbol. Invert the tool while it is
+/// active so the saved state stays visible after the heading scrolls away.
+struct HighlightIcon: View {
+    let saved: Bool
+
+    var body: some View {
+        Image(systemName: "highlighter")
+            .font(.title3)
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            .foregroundStyle(saved ? Color(.systemBackground) : Color.primary)
+            .frame(width: 36, height: 36)
+            .background(saved ? Color.primary : Color.clear, in: .circle)
+            .frame(width: 44, height: 44)
+            .contentShape(.rect)
+    }
+}
+
+struct EntrySaveButton: View {
+    @Environment(Library.self) private var library
+    let word: String
+
+    var body: some View {
+        let saved = library.isSaved(word)
+        Button {
+            library.setSavedInBackground(word, !saved)
+        } label: {
+            HighlightIcon(saved: saved)
+        }
+        .accessibilityLabel(saved ? "Remove highlight" : "Highlight and save")
+        .accessibilityAddTraits(saved ? .isSelected : [])
+        .disabled(!library.savedReady)
+        .keyboardShortcut("s")
+    }
+}
+
+private struct SectionMenu: View {
+    let plan: EntryPlan
+    let scroll: ScrollViewProxy
+
+    var body: some View {
+        Menu {
+            Button("Top of entry") { jump(to: EntryPlan.top) }
+            ForEach(plan.sections) { section in
+                Button(section.title) { jump(to: section.id) }
+            }
+        } label: {
+            Image(systemName: "list.bullet")
+                .font(.body.weight(.medium))
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                .frame(width: 48, height: 48)
+                .contentShape(.circle)
+        }
+        .menuOrder(.fixed)
+        .accessibilityLabel("Jump to section")
+    }
+
+    private func jump(to id: Int) {
+        plan.sectionAnchor = id
+        scroll.scrollTo(id, anchor: .top)
+    }
+}
+
 // MARK: Helpers
 
 private struct PreviewScroller: View {
@@ -628,8 +889,8 @@ private struct PreviewScroller: View {
 }
 
 @MainActor @Observable
-private final class Notice {
-    var word: String?
+final class EntryNotice {
+    var message: String?
 }
 
 private struct SavedHeadword: View {
@@ -637,25 +898,26 @@ private struct SavedHeadword: View {
     let word: String
 
     var body: some View {
-        Headword(word: word, size: 40, style: .largeTitle, saved: library.isSaved(word))
+        Headword(word: word, size: 44, style: .largeTitle, saved: library.isSaved(word))
     }
 }
 
-private struct MissingNotice: View {
-    let notice: Notice
+private struct ReadingNotice: View {
+    let notice: EntryNotice
 
     var body: some View {
-        if let missing = notice.word {
-            Text("No entry for “\(missing)”")
+        if let message = notice.message {
+            Text(message)
                 .font(.subheadline.weight(.medium))
                 .padding(.horizontal, 18)
                 .padding(.vertical, 12)
                 .glassEffect()
                 .padding(.bottom, 12)
                 .transition(.opacity)
-                .task(id: missing) {
+                .allowsHitTesting(false)
+                .task(id: message) {
                     try? await Task.sleep(for: .seconds(2.5))
-                    if !Task.isCancelled { notice.word = nil }
+                    if !Task.isCancelled { notice.message = nil }
                 }
         }
     }

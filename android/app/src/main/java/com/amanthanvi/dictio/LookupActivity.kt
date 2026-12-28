@@ -7,7 +7,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,21 +16,28 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateList
-import androidx.compose.runtime.toMutableStateList
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private val SheetPadding = PaddingValues(bottom = 40.dp)
@@ -39,7 +46,7 @@ private val SheetPadding = PaddingValues(bottom = 40.dp)
 class LookupActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
-        Library.flushPendingWrites()
+        library.finishChanges()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -48,7 +55,7 @@ class LookupActivity : ComponentActivity() {
         val text = when (intent.action) {
             Intent.ACTION_PROCESS_TEXT -> intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)
             else -> intent.getCharSequenceExtra(Intent.EXTRA_TEXT)
-        }?.takeIf { it.length <= 1024 }?.toString().orEmpty()
+        }?.takeIf { it.length <= MAX_RAW_SELECTION }?.toString().orEmpty()
         setContent { DictioTheme { LookupSheet(text, dictioApp, library, ::finish) } }
     }
 }
@@ -57,10 +64,7 @@ class LookupActivity : ComponentActivity() {
 @Composable
 private fun LookupSheet(text: String, app: DictioApp, library: Library, done: () -> Unit) {
     // Kept as routes, so that turning the phone returns to the same word.
-    val trail = rememberSaveable(saver = TrailSaver) {
-        val resolved = text.takeIf { it.isNotBlank() && !looksLikeNonLookup(it.trim().removeSuffix("?")) }?.let { app.lexicon.resolve(it, maybeStart = true) }
-        listOfNotNull(resolved?.let { Route(it) }).toMutableStateList()
-    }
+    val trail = rememberSaveable(saver = TrailSaver) { mutableStateListOf<Route>() }
     val entries = rememberSaveableStateHolder()
     val back = remember(trail, entries) {
         {
@@ -118,33 +122,48 @@ private fun LookupSheetBody(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
         )
     }
-    val page = remember(route, pageFor) { route?.let(pageFor) }
-    if (page == null) {
-        val recoveryInput = remember(text) { parseSelectionRecoveryInput(text) }
-        var recovery by remember(text) { mutableStateOf(SelectedSuggestions()) }
-        var resolving by remember(route, recoveryInput) { mutableStateOf(route == null && recoveryInput != null) }
-        LaunchedEffect(route, recoveryInput, app) {
-            if (route == null && recoveryInput != null) {
-                try {
-                    recovery = withContext(Dispatchers.Default) {
-                        resolveSelectedSuggestions(app.lexicon, recoveryInput)
+    if (route == null) {
+        val query = remember(text) { prepareSelection(text) }
+        val recovery = remember(text) { parseSelectionRecoveryInput(text) }
+        var suggestions by remember(text) { mutableStateOf<SelectedSuggestions?>(null) }
+        if (query != null) {
+            // Don't wait for a cold mmap or decode a long entry on the UI thread.
+            LaunchedEffect(query, app) {
+                val result = withContext(Dispatchers.Default) {
+                    val exact = app.lexicon.resolve(query, maybeStart = true)
+                    if (exact != null && isActive && pageFor(Route(exact)) != null) {
+                        exact to null
+                    } else {
+                        null to recovery?.let { resolveSelectedSuggestions(app.lexicon, it) { !isActive } }
                     }
-                } finally {
-                    resolving = false
                 }
+                // withContext checks for cancellation again on returning.
+                val word = result.first
+                if (word != null) show(word, false) else suggestions = result.second ?: SelectedSuggestions()
             }
         }
-        val title = if (recoveryInput != null) "No entry for “${recoveryInput.cleaned}”" else "Nothing to look up"
-        SelectedSuggestionsView(
-            title = title,
-            suggestions = recovery,
-            onSelect = { show(it, false) },
-            modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 40.dp),
-            resolving = resolving,
-        )
+        val padding = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 40.dp)
+        val loaded = suggestions
+        if (query != null && loaded == null) {
+            Text("Looking up…", modifier = padding)
+        } else {
+            SelectedSuggestionsView(
+                query = recovery?.cleaned,
+                suggestions = loaded ?: SelectedSuggestions(),
+                onSelect = { show(it, false) },
+                modifier = padding,
+                isSaved = library::isSaved,
+            )
+        }
         return
     }
-    LaunchedEffect(page) { library.record(page.word) }
+    val page = remember(route, pageFor) { pageFor(route) }
+    if (page == null) {
+        if (canGoBack) IconButton(back) { Icon(Icons.Back, "Back") }
+        else IconButton(done) { Icon(Icons.Close, "Close") }
+        Text("“${route.word}” is not in this edition", Modifier.padding(24.dp))
+        return
+    }
     val isSaved = remember(page.word, library) { derivedStateOf { library.isSaved(page.word) } }
     val isSavedProvider = remember(isSaved) { { isSaved.value } }
     val toggleSaved = remember(page.word, library, isSaved) {
@@ -156,14 +175,32 @@ private fun LookupSheetBody(
         } else {
             IconButton(done) { Icon(Icons.Close, "Close") }
         }
-        SaveButton(isSaved = isSavedProvider, onClick = toggleSaved)
+        SaveButton(ready = library.ready, isSaved = isSavedProvider, onClick = toggleSaved)
     }
-    val reader = remember(page.word, app, show) {
-        Reader(show, resolve = { word, start ->
-            app.lexicon.resolve(word, start)?.takeIf { it != page.word }
-        })
+    val messages = remember(route) { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    val reader = remember(page.word, app, show, messages) {
+        fun notify(message: String) {
+            scope.launch {
+                messages.currentSnackbarData?.dismiss()
+                messages.showSnackbar(message)
+            }
+        }
+        Reader(
+            open = show,
+            resolve = { word, start ->
+                val target = app.lexicon.resolve(word, start)
+                if (target == null) notify("No entry for “$word”")
+                target?.takeIf { it != page.word }
+            },
+            onCopied = { notify("Copied $it") },
+        )
     }
-    entries.SaveableStateProvider(trail.lastIndex) {
-        EntryPage(page, isSaved = isSavedProvider, reader = reader, padding = SheetPadding)
+    Box {
+        entries.SaveableStateProvider(trail.lastIndex) {
+            RecordVisit(page.word, library)
+            EntryPage(page, isSaved = isSavedProvider, reader = reader, padding = SheetPadding)
+        }
+        SnackbarHost(messages, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 24.dp))
     }
 }

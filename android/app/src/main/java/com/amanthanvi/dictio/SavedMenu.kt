@@ -20,22 +20,20 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import java.io.BufferedOutputStream
 import java.io.IOException
 import java.io.OutputStream
 import java.io.OutputStreamWriter
 import java.io.StringWriter
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -78,65 +76,53 @@ internal fun writeSavedWordsCsv(words: List<String>, lexicon: Lexicon, output: O
     }
 }
 
-/**
- * Contextual Saved toolbar menu offering local import (even when Saved is empty) and CSV export
- * through system document pickers without storage permissions or networking.
- */
+internal data class TransferNotice(val title: String, val message: String)
+
+/** An accepted document outlives its menu and Activity. Never retain either here. */
+internal class SavedTransfers {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    var busy by mutableStateOf(false)
+        private set
+    var notice by mutableStateOf<TransferNotice?>(null)
+
+    fun start(work: () -> TransferNotice?) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            try {
+                notice = withContext(Dispatchers.IO) { work() }
+            } finally {
+                busy = false
+            }
+        }
+    }
+}
+
+/** Saved's document pickers need no storage permission. */
 @Composable
 fun SavedMenu(library: Library, app: DictioApp) {
-    val resolver = LocalContext.current.contentResolver
-    val scope = rememberCoroutineScope()
+    val resolver = app.contentResolver
     val hasSaved by remember(library) { derivedStateOf { library.saved.isNotEmpty() } }
     var expanded by remember { mutableStateOf(false) }
-    var busy by remember { mutableStateOf(false) }
-    var dialogTitle by rememberSaveable { mutableStateOf<String?>(null) }
-    var dialogMessage by rememberSaveable { mutableStateOf<String?>(null) }
-
-    val showDialog = remember {
-        { title: String, message: String ->
-            dialogTitle = title
-            dialogMessage = message
-        }
-    }
+    val transfers = app.transfers
+    val busy = transfers.busy
 
     val exportLauncher = rememberLauncherForActivityResult(CreateDocument("text/csv")) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
         val snapshot = library.saved
-        if (snapshot.isEmpty()) return@rememberLauncherForActivityResult
-        busy = true
-        scope.launch {
-            val failedMessage = try {
-                withContext(Dispatchers.IO + NonCancellable) {
-                    exportSavedDocument(resolver, uri, snapshot, app.lexicon)
-                }
-            } finally {
-                busy = false
-            }
-            if (failedMessage != null) {
-                showDialog("Could not export", failedMessage)
+        if (uri != null && snapshot.isNotEmpty()) {
+            transfers.start {
+                exportSavedDocument(resolver, uri, snapshot, app.lexicon)?.let { TransferNotice("Could not export", it) }
             }
         }
     }
-
     val importLauncher = rememberLauncherForActivityResult(OpenDocument()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        busy = true
-        scope.launch {
-            val outcome = try {
-                withContext(Dispatchers.IO + NonCancellable) {
-                    importSavedDocument(resolver, uri, library, app.lexicon)
-                }
-            } finally {
-                busy = false
-            }
-            when (outcome) {
+        if (uri != null) transfers.start {
+            when (val outcome = importSavedDocument(resolver, uri, library, app.lexicon)) {
                 is SavedImportResult.Imported -> {
                     val title = if (outcome.summary.added > 0) "Import complete" else "No new words added"
-                    showDialog(title, formatImportSummary(outcome.summary))
+                    TransferNotice(title, formatImportSummary(outcome.summary))
                 }
-                is SavedImportResult.Failed -> {
-                    showDialog("Could not import", outcome.message)
-                }
+                is SavedImportResult.Failed -> TransferNotice("Could not import", outcome.message)
             }
         }
     }
@@ -144,7 +130,7 @@ fun SavedMenu(library: Library, app: DictioApp) {
     Box {
         IconButton(
             onClick = { expanded = true },
-            enabled = !busy,
+            enabled = library.ready && !busy,
         ) {
             Icon(MoreVertIcon, "Saved words menu")
         }
@@ -154,13 +140,13 @@ fun SavedMenu(library: Library, app: DictioApp) {
         ) {
             DropdownMenuItem(
                 text = { Text("Import saved words") },
-                enabled = !busy,
+                enabled = library.ready && !busy,
                 onClick = {
                     expanded = false
                     try {
                         importLauncher.launch(IMPORT_MIME_TYPES)
                     } catch (_: ActivityNotFoundException) {
-                        showDialog("Could not import", "No file picker is available on this device.")
+                        transfers.notice = TransferNotice("Could not import", "No file picker is available on this device.")
                     }
                 },
             )
@@ -172,33 +158,27 @@ fun SavedMenu(library: Library, app: DictioApp) {
                     try {
                         exportLauncher.launch(DEFAULT_EXPORT_FILENAME)
                     } catch (_: ActivityNotFoundException) {
-                        showDialog("Could not export", "No file picker is available on this device.")
+                        transfers.notice = TransferNotice("Could not export", "No file picker is available on this device.")
                     }
                 },
             )
         }
     }
+}
 
-    val title = dialogTitle
-    val message = dialogMessage
-    if (title != null && message != null) {
+@Composable
+internal fun TransferNoticeDialog(transfers: SavedTransfers) {
+    val notice = transfers.notice
+    if (notice != null) {
         AlertDialog(
-            onDismissRequest = {
-                dialogTitle = null
-                dialogMessage = null
-            },
+            onDismissRequest = { transfers.notice = null },
             confirmButton = {
-                TextButton(
-                    onClick = {
-                        dialogTitle = null
-                        dialogMessage = null
-                    },
-                ) {
+                TextButton(onClick = { transfers.notice = null }) {
                     Text("OK")
                 }
             },
-            title = { Text(title) },
-            text = { Text(message) },
+            title = { Text(notice.title) },
+            text = { Text(notice.message) },
         )
     }
 }

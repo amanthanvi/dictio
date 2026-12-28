@@ -7,8 +7,8 @@ import kotlinx.serialization.json.Json
 /**
  * The dictionary file and the Rust engine that reads it.
  *
- * The file is memory-mapped straight out of the APK, so there is nothing to unpack on first launch
- * and lookups take well under a millisecond. Calls are safe from any thread.
+ * The file is mapped directly from the APK. There's nothing to unpack on first
+ * launch. Calls are safe from any thread, including concurrent pattern searches.
  */
 class Lexicon(context: Context) {
     private val pack: Long = context.assets.openFd("en.dictio").use {

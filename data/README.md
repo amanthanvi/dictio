@@ -16,6 +16,30 @@ The built file is a derivative of Wiktionary, so it is licensed under CC BY-SA 4
 
 To build it yourself, run `scripts/build-pack.sh`. It fetches the inputs listed in `edition.env`, checks them, and writes the same file. It needs about 8 GB of memory.
 
+## The app copy
+
+The published file and its `PACK_SHA256` stay unchanged. Both mobile builds append the same two tables to a copy in their build directory. Together they add 4.75 MB in edition `2026-10-30.1`.
+
+- The first table stores the opening definitions of about 8,200 common words together. Typing the first letter can otherwise require decompressing a separate block for each result. Ranking and pronunciation still come from the dictionary.
+- The second groups words by ending, records which letters and letter pairs appear in each group of 128 headwords, and lists the most common spellings in rank order. A search like `*ology` checks groups of words with a shared ending. For a pattern like `*sh??ing`, the engine marks possible matches in a temporary bit set, then checks them in parallel against the spelling index. For `*mancy*`, the engine skips groups that lack a required pair and checks each candidate against the full pattern.
+
+To reproduce the bundled resource from a verified download, run this at the repository root.
+
+```sh
+scripts/mobile-pack.sh build/mobile/en.dictio
+scripts/check-quality.sh compare build/en.dictio build/mobile/en.dictio
+```
+
+The app copy begins with the complete original file. The build verifies the spelling table. The app checks each additional table on first use. Missing or damaged tables fall back to the original dictionary. No index is built on the phone.
+
+To compare lookup times, run the same release binary against each file. The first-letter test opens a fresh dictionary for each letter of the alphabet. The operating system can still cache file pages. These measurements exclude the phone’s keyboard, layout and display.
+
+```sh
+cargo build --release --locked -p dictio-core --example try
+target/release/examples/try build/en.dictio
+target/release/examples/try build/mobile/en.dictio
+```
+
 ## Changing the editorial rules
 
 The rules are in `builder/src/edit.rs`: which meanings come first, which start folded, what counts as a mere form of another word. `builder/first.txt` names the opening meaning by hand for common words that Wiktionary starts with an old or narrow one. To see what a change does to particular words, without building the file:

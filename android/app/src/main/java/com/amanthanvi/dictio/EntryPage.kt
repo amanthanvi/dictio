@@ -1,5 +1,6 @@
 package com.amanthanvi.dictio
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -8,16 +9,31 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -25,26 +41,35 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableIntState
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -55,10 +80,12 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.BaselineShift
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.flow.first
 
 /** What an entry page can do. [tap] is for text in prose, [open] for an exact headword. */
 @Immutable
@@ -79,15 +106,15 @@ private val StringSetSaver = listSaver<MutableState<Set<String>>, String>(
 )
 
 private val HeadingSemantics = Modifier.semantics { heading() }
-private val Gutter0 = Modifier.widthIn(min = 30.dp)
-private val GutterSub = Modifier.widthIn(min = 24.dp)
+private val Gutter0 = Modifier.widthIn(min = 30.dp).padding(end = 8.dp)
+private val GutterSub = Modifier.widthIn(min = 24.dp).padding(end = 8.dp)
 private val Space4 = Arrangement.spacedBy(4.dp)
 private val Space6 = Arrangement.spacedBy(6.dp)
 private val Space8 = Arrangement.spacedBy(8.dp)
 private val BoldSpan = SpanStyle(fontWeight = FontWeight.Bold)
 private val RegionSpan = SpanStyle(fontSize = 13.sp)
 
-private class FlatSense(
+internal class FlatSense(
     val source: String,
     val sense: Sense,
     val marker: String,
@@ -98,8 +125,11 @@ private class FlatSense(
 }
 
 /** Expand one part without rebuilding the other parts or changing their item identities. */
-private class PartData(val key: String, val part: Part) {
+internal class PartData(val key: String, val part: Part) {
+    val toggleKey = "part.$key.toggle"
     var folded = 0
+        private set
+    var firstHidden = 0
         private set
     val collapsed = flatten(all = false)
     val expanded by lazy(LazyThreadSafetyMode.NONE) { flatten(all = true) }
@@ -110,6 +140,7 @@ private class PartData(val key: String, val part: Part) {
             var visible = 0
             senses.forEachIndexed { index, sense ->
                 if (!all && sense.more) {
+                    if (folded == 0) firstHidden = out.size
                     folded++
                     return@forEachIndexed
                 }
@@ -126,6 +157,108 @@ private class PartData(val key: String, val part: Part) {
     }
 }
 
+/** The toolbar and article share the very same folds and scroll position. */
+internal class ArticleState(
+    val page: Page,
+    val list: LazyListState,
+    val expandedParts: MutableState<Set<String>>,
+    val allThesaurus: MutableState<Boolean>,
+    private val section: MutableIntState,
+) {
+    private var foldPosition: Pair<Int, Int>? = null
+
+    fun jumpTo(index: Int) {
+        foldPosition = null
+        section.intValue = index
+        list.requestScrollToItem(index)
+    }
+
+    fun clearJump() { section.intValue = -1 }
+
+    fun togglePart(part: PartData, wasExpanded: Boolean, preview: InlinePreview) {
+        val expanded = expandedParts.value
+        if ((part.key in expanded) != wasExpanded) return
+        clearJump()
+        foldPosition = null
+        val toggle = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == part.toggleKey }
+        if (!wasExpanded) {
+            expandedParts.value = expanded + part.key
+            // Extra sub-meanings can appear well above the button. Leave
+            // short entries in place if the insertion is already in view.
+            if (toggle != null) {
+                val first = toggle.index - part.collapsed.size + part.firstHidden
+                if (first <= list.firstVisibleItemIndex) foldPosition = first to 0
+            }
+            return
+        }
+        val source = preview.value?.sense
+        if (source != null && source.startsWith("${part.key}.") && part.collapsed.none { it.source == source }) {
+            preview.value = null
+        }
+        expandedParts.value = expanded - part.key
+        if (toggle != null) {
+            val index = toggle.index - part.expanded.size + part.collapsed.size
+            foldPosition = index to -toggle.offset
+        }
+    }
+
+    // Before composition, this index still belongs to an old row. The
+    // lazy list would follow that row's key past the inserted meanings.
+    fun applyFoldPosition() {
+        val (index, offset) = foldPosition ?: return
+        foldPosition = null
+        list.requestScrollToItem(index, offset)
+    }
+
+    val parts = page.entry.words.mapIndexed { n, homograph ->
+        homograph.parts.mapIndexed { i, part -> PartData("$n.$i", part) }
+    }
+    private val initialGroups = page.entry.thesaurus.take(4)
+    val visibleGroups get() = if (allThesaurus.value) page.entry.thesaurus else initialGroups
+}
+
+@Composable
+internal fun rememberArticleState(page: Page): ArticleState {
+    val list = rememberLazyListState()
+    val expanded = rememberSaveable(page.word, saver = StringSetSaver) { mutableStateOf(emptySet()) }
+    val allGroups = rememberSaveable(page.word) { mutableStateOf(false) }
+    val section = rememberSaveable(page.word) { mutableIntStateOf(-1) }
+    val article = remember(page, list, expanded, allGroups, section) {
+        ArticleState(page, list, expanded, allGroups, section)
+    }
+    // Near the end of an entry a taller window can pull earlier rows into
+    // view. Keep the requested heading when folding back, until the reader
+    // scrolls or changes the rows in the article.
+    val target = section.intValue
+    if (target >= 0) {
+        LaunchedEffect(article, target, LocalDensity.current, LocalWindowInfo.current.containerSize) {
+            if (list.firstVisibleItemIndex != target) list.scrollToItem(target)
+            // An accessibility jump can begin and finish between two frames.
+            // Observe the resulting position as well as ongoing drag gestures.
+            val first = list.firstVisibleItemIndex
+            val offset = list.firstVisibleItemScrollOffset
+            snapshotFlow {
+                list.isScrollInProgress || list.firstVisibleItemIndex != first || list.firstVisibleItemScrollOffset != offset
+            }.first { it }
+            article.clearJump()
+        }
+    }
+    return article
+}
+
+/** The active route owns one visit, even when recording is paused.
+ * Recreating a page must not bring back a cleared or private word. */
+@Composable
+internal fun RecordVisit(word: String, library: Library, active: Boolean = true) {
+    var visited by rememberSaveable(word) { mutableStateOf(false) }
+    LaunchedEffect(word, active) {
+        if (active && !visited) {
+            visited = true
+            library.record(word)
+        }
+    }
+}
+
 /** The contents of an entry page, shared by the app and the lookup sheet. */
 @Composable
 internal fun EntryPage(
@@ -134,22 +267,17 @@ internal fun EntryPage(
     reader: Reader,
     padding: PaddingValues,
     modifier: Modifier = Modifier,
-    list: LazyListState = rememberLazyListState(),
+    article: ArticleState = rememberArticleState(page),
+    menuInHeader: Boolean = true,
 ) {
-    val preview = rememberSaveable(page.word) { mutableStateOf<InlineDefinition?>(null) }
-    val expandedParts = rememberSaveable(page.word, saver = StringSetSaver) { mutableStateOf(emptySet()) }
-    var allThesaurus by rememberSaveable(page.word) { mutableStateOf(false) }
-
-    val preparedParts = remember(page) {
-        page.entry.words.mapIndexed { n, homograph ->
-            homograph.parts.mapIndexed { i, part -> PartData("$n.$i", part) }
-        }
-    }
-    val expanded = expandedParts.value
+    val selection = rememberSaveable(page.word) { mutableStateOf<InlineDefinition?>(null) }
+    val preview = remember(selection) { InlinePreview(selection) }
+    KeepPreviewInReach(article.list, preview)
+    val expanded = article.expandedParts.value
+    val preparedParts = article.parts
     val thesaurus = page.entry.thesaurus
-    val shownThesaurus = remember(thesaurus, allThesaurus) {
-        if (allThesaurus || thesaurus.size <= 4) thesaurus else thesaurus.take(4)
-    }
+    val shownThesaurus = article.visibleGroups
+    var allThesaurus by article.allThesaurus
 
     val quiet = faint
     val bodyLarge = MaterialTheme.typography.bodyLarge
@@ -157,8 +285,12 @@ internal fun EntryPage(
     val titleMedium = MaterialTheme.typography.titleMedium
     val exampleStyle = remember(bodyMedium) { bodyMedium.copy(fontStyle = FontStyle.Italic) }
 
-    LazyColumn(modifier.fillMaxWidth(), state = list, contentPadding = padding, horizontalAlignment = Alignment.CenterHorizontally) {
-        item(key = "header", contentType = "header") { Header(page, isSaved, reader, quiet, bodyLarge, Modifier.entryBlock(0)) }
+    LazyColumn(modifier.fillMaxWidth().padding(padding), state = article.list, horizontalAlignment = Alignment.CenterHorizontally) {
+        item(key = "header", contentType = "header") {
+            Header(page, isSaved, reader, quiet, bodyLarge, Modifier.entryBlock(0)) {
+                if (menuInHeader) SectionMenu(article)
+            }
+        }
         page.entry.words.forEachIndexed { n, homograph ->
             val number = if (page.entry.words.size > 1) n + 1 else null
             // The page title already stands over the first.
@@ -173,7 +305,7 @@ internal fun EntryPage(
                 val part = partData.part
                 val partKey = partData.key
                 val all = partKey in expanded
-                val headTop = if (titled && i == 0) Modifier.entryBlock(12) else Modifier.entryBlock(28)
+                val headTop = if (titled && i == 0) Modifier.entryBlock(12) else Modifier.entryBlock(20)
                 item(key = "part.$partKey.head", contentType = "partHead") {
                     PartHeader(part, quiet, titleMedium, bodyLarge, reader.onCopied, headTop)
                 }
@@ -183,15 +315,11 @@ internal fun EntryPage(
                 }
                 val folded = partData.folded
                 if (folded > 0) {
-                    item(key = "part.$partKey.toggle", contentType = "toggle") {
+                    item(key = partData.toggleKey, contentType = "toggle") {
                         Box(Modifier.entryBlock(14)) {
-                            TextButton(
-                                {
-                                    expandedParts.value = if (all) expandedParts.value - partKey else expandedParts.value + partKey
-                                },
-                                Modifier.padding(start = 18.dp),
-                            ) {
+                            TextButton({ article.togglePart(partData, all, preview) }, Modifier.padding(start = 18.dp)) {
                                 Text(if (all) "Fewer meanings" else "$folded more ${if (folded == 1) "meaning" else "meanings"}")
+                                Icon(if (all) Icons.Collapse else Icons.Expand, null, Modifier.size(20.dp))
                             }
                         }
                     }
@@ -212,7 +340,12 @@ internal fun EntryPage(
             }
         }
         if (thesaurus.isNotEmpty()) {
-            item(key = "thesaurus.title", contentType = "title") { Title("Thesaurus", Modifier.entryBlock(44)) }
+            item(key = "thesaurus.title", contentType = "title") {
+                Column(Modifier.entryBlock(32), verticalArrangement = Space8) {
+                    HorizontalDivider(thickness = 1.5.dp, color = MaterialTheme.colorScheme.onSurface)
+                    Headword("Thesaurus", 26.sp, false, HeadingSemantics)
+                }
+            }
             itemsIndexed(
                 shownThesaurus,
                 key = { g, _ -> "thesaurus.$g" },
@@ -223,7 +356,7 @@ internal fun EntryPage(
             if (thesaurus.size > 4 && !allThesaurus) {
                 item(key = "thesaurus.more", contentType = "toggle") {
                     Box(Modifier.entryBlock(16)) {
-                        TextButton({ allThesaurus = true }) { Text("${thesaurus.size - 4} more") }
+                        TextButton({ article.clearJump(); allThesaurus = true }) { Text("${thesaurus.size - 4} more") }
                     }
                 }
             }
@@ -232,6 +365,89 @@ internal fun EntryPage(
             item(key = "neighbours", contentType = "neighbours") { Neighbours(page, reader, Modifier.entryBlock(44)) }
         }
         item(key = "source", contentType = "source") { Source(page, Modifier.entryBlock(36)) }
+    }
+    SideEffect { article.applyFoldPosition() }
+}
+
+@Composable
+internal fun ReadingBar(article: ArticleState, newSearch: () -> Unit, save: @Composable () -> Unit) {
+    val insets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
+        .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
+    Column(Modifier.windowInsetsPadding(insets)) {
+        HorizontalDivider()
+        Row(
+            Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                Modifier.weight(1f).heightIn(min = 52.dp)
+                    .clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .clickable(role = Role.Button, onClick = newSearch)
+                    .semantics { contentDescription = "New search" }
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Icon(Icons.Search, null)
+                Text(
+                    if (LocalDensity.current.fontScale > 1.3f) "Search" else "Look up a word",
+                    Modifier.clearAndSetSemantics {}, color = faint, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+            SectionMenu(article)
+            save()
+        }
+    }
+}
+
+private data class ArticleSection(val title: String, val index: Int)
+
+private fun articleSections(
+    page: Page, parts: List<List<PartData>>, expanded: Set<String>, visibleGroups: Int,
+): List<ArticleSection> = buildList {
+    add(ArticleSection("Top of entry", 0))
+    var index = 1
+    page.entry.words.forEachIndexed { n, word ->
+        val suffix = if (parts.size > 1) " · " + (n + 1) else ""
+        // The numbered heading belongs with the first part of this spelling.
+        val firstPart = index
+        if (n > 0) index++
+        for ((part, data) in parts[n].withIndex()) {
+            val target = if (part == 0) firstPart else index
+            add(ArticleSection(data.part.pos.replaceFirstChar { it.titlecase() } + suffix, target))
+            index++
+            index += if (data.key in expanded) data.expanded.size else data.collapsed.size
+            if (data.folded > 0) index++
+            index += data.part.groups.size
+        }
+        if (word.origin.isNotEmpty()) add(ArticleSection("Origin$suffix", index++))
+    }
+    if (visibleGroups > 0) {
+        add(ArticleSection("Thesaurus", index++))
+        index += visibleGroups
+        if (visibleGroups < page.entry.thesaurus.size) index++
+    }
+    if (page.before.isNotEmpty() || page.after.isNotEmpty()) add(ArticleSection("Nearby words", index))
+}
+
+@Composable
+internal fun SectionMenu(article: ArticleState) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        IconButton({ open = true }) { Icon(Icons.Contents, "Jump to section") }
+        if (open) {
+            DropdownMenu(expanded = true, onDismissRequest = { open = false }) {
+                // Resolve positions on demand, after any changes to folds.
+                val sections = articleSections(article.page, article.parts, article.expandedParts.value, article.visibleGroups.size)
+                for (section in sections) {
+                    DropdownMenuItem(
+                        text = { Text(section.title) },
+                        onClick = { open = false; article.jumpTo(section.index) },
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -246,7 +462,7 @@ private fun Title(text: String, modifier: Modifier = Modifier) =
 
 @Composable
 private fun EntryHeadword(word: String, isSaved: () -> Boolean) {
-    Headword(word, 40.sp, isSaved(), HeadingSemantics)
+    Headword(word, 44.sp, isSaved(), HeadingSemantics)
 }
 
 @Composable
@@ -257,6 +473,7 @@ private fun Header(
     quiet: Color,
     ipaStyle: TextStyle,
     modifier: Modifier = Modifier,
+    menu: @Composable () -> Unit,
 ) {
     Column(modifier, verticalArrangement = Space8) {
         page.via?.let { via ->
@@ -276,7 +493,10 @@ private fun Header(
                 if (via.own) Jump("Other meanings of ${via.word}") { reader.open(via.word, true) }
             }
         }
-        EntryHeadword(page.word, isSaved)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+            Box(Modifier.weight(1f)) { EntryHeadword(page.word, isSaved) }
+            menu()
+        }
         if (page.entry.ipa.isNotEmpty()) Pronunciations(page.entry.ipa, quiet, ipaStyle, reader.onCopied)
         if (page.lookalikes.isNotEmpty()) RelatedWords("See also", page.lookalikes, reader.openExact)
         for (base in page.entry.also) Jump("Also ${base.text}") { reader.open(base.word, false) }
@@ -350,6 +570,7 @@ private fun PartHeader(
     modifier: Modifier = Modifier,
 ) {
     Column(modifier, verticalArrangement = Space4) {
+        HorizontalDivider(Modifier.padding(bottom = 8.dp))
         if (part.forms.isEmpty()) {
             Text(part.pos, HeadingSemantics, fontWeight = FontWeight.Bold, style = titleStyle)
         } else {
@@ -372,13 +593,13 @@ private fun PartHeader(
 private fun SenseRow(
     item: FlatSense,
     reader: Reader,
-    preview: MutableState<InlineDefinition?>,
+    preview: InlinePreview,
     quiet: Color,
     bodyLarge: TextStyle,
     bodyMedium: TextStyle,
     exampleStyle: TextStyle,
 ) {
-    val indent = if (item.depth == 0) 0 else 30 + (item.depth - 1) * 24
+    val indent = if (item.depth == 0) 0 else 24 + (item.depth - 1).coerceAtMost(2) * 18
     val rowModifier = Modifier.widthIn(max = 640.dp).fillMaxWidth()
         .padding(start = 20.dp + indent.dp, end = 20.dp, top = item.topDp.dp)
     val gutter = if (item.depth == 0) Gutter0 else GutterSub
@@ -387,9 +608,8 @@ private fun SenseRow(
     val currentOnCopied by rememberUpdatedState(reader.onCopied)
     val sense = item.sense
     val copySenseAction = remember(context, haptics, sense) {
-        val text = formatSenseCopy(sense)
         WordLongPressAction("Copy meaning") {
-            if (copyPlainText(context, "meaning", text)) {
+            if (copyPlainText(context, "meaning", formatSenseCopy(sense))) {
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                 currentOnCopied?.invoke("meaning")
             }
@@ -399,7 +619,9 @@ private fun SenseRow(
         Text(
             item.marker,
             gutter.alignByBaseline(),
-            color = quiet, style = bodyMedium,
+            color = if (item.depth == 0) MaterialTheme.colorScheme.onSurface else quiet,
+            fontWeight = if (item.depth == 0) FontWeight.Bold else FontWeight.Medium,
+            style = bodyMedium,
         )
         Column(Modifier.weight(1f).alignByBaseline(), verticalArrangement = Space6) {
             CompositionLocalProvider(LocalWordLongPressAction provides copySenseAction) {
@@ -409,7 +631,7 @@ private fun SenseRow(
             for (i in examples.indices) {
                 DefinitionText(
                     "${item.source}:e$i", preview, reader, examples[i], color = quiet,
-                    style = exampleStyle,
+                    style = exampleStyle, example = true,
                 )
             }
             Related(sense.similar, sense.opposite, reader)
@@ -419,6 +641,7 @@ private fun SenseRow(
 
 @Composable
 private fun Related(similar: List<String>, opposite: List<String>, reader: Reader, general: Boolean = false) {
+    if (similar.isEmpty() && opposite.isEmpty()) return
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     val currentOnCopied by rememberUpdatedState(reader.onCopied)
@@ -488,11 +711,17 @@ private fun Origin(text: String, quiet: Color, bodyMedium: TextStyle, modifier: 
 
 @Composable
 private fun Neighbours(page: Page, reader: Reader, modifier: Modifier = Modifier) {
+    val library = LocalContext.current.library
+    val row = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).wrapContentHeight()
+    @Composable fun Link(word: String) {
+        val action = Modifier.clickable(role = Role.Button) { reader.open(word, false) }.then(row)
+        if (library.isSaved(word)) Headword(word, 16.sp, true, action) else Text(word, action)
+    }
     Column(modifier) {
         Title("Nearby words", Modifier.padding(bottom = 6.dp))
-        for (word in page.before) Text(word, Modifier.clickable(role = Role.Button) { reader.open(word, false) }.then(Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).wrapContentHeight()))
-        Text(page.word, Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).wrapContentHeight().clearAndSetSemantics {}, fontWeight = FontWeight.Bold)
-        for (word in page.after) Text(word, Modifier.clickable(role = Role.Button) { reader.open(word, false) }.then(Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).wrapContentHeight()))
+        for (word in page.before) Link(word)
+        Headword(page.word, 18.sp, library.isSaved(page.word), row.semantics { contentDescription = "Current word, ${page.word}" })
+        for (word in page.after) Link(word)
     }
 }
 

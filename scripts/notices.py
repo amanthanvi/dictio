@@ -10,7 +10,7 @@ import subprocess
 
 root = pathlib.Path(__file__).resolve().parent.parent
 licenses = root / "licenses"
-targets = ["aarch64-apple-ios", "aarch64-linux-android"]
+targets = ["aarch64-apple-ios", "aarch64-linux-android", "x86_64-linux-android"]
 
 
 def cargo(*args):

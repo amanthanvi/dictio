@@ -8,6 +8,30 @@ use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 /// Terms with no letters or digits (`&`, `…`) fall back to their raw text so
 /// that they stay searchable.
 pub fn key(text: &str) -> String {
+    if text.is_ascii() {
+        let mut out = String::with_capacity(text.len());
+        let mut gap = false;
+        for byte in text.bytes() {
+            if byte.is_ascii_alphanumeric() {
+                if gap && !out.is_empty() {
+                    out.push(' ');
+                }
+                out.push(byte.to_ascii_lowercase() as char);
+                gap = false;
+            } else if !matches!(byte, b'\'' | b'.') {
+                gap = true;
+            }
+        }
+        return if out.is_empty() {
+            text.trim().to_ascii_lowercase()
+        } else {
+            out
+        };
+    }
+    unicode_key(text)
+}
+
+fn unicode_key(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut gap = false;
     for c in text.nfd() {
@@ -50,6 +74,16 @@ pub fn trim_selection(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ascii_path_matches_unicode_normalization() {
+        for c in 0u8..=127 {
+            let c = c as char;
+            for text in [format!("a{c}B"), format!("{c}"), format!(" {c}'.- a {c}")] {
+                assert_eq!(key(&text), unicode_key(&text), "{text:?}");
+            }
+        }
+    }
 
     #[test]
     fn folds_case_accents_and_punctuation() {

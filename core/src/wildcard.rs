@@ -40,10 +40,8 @@ impl PartialOrd for Kept {
     }
 }
 
-/// The best `n` ids in a stream of increasing ids, best score first.
-///
-/// Since ids only increase, a new id can only beat a kept one by scoring
-/// higher, never by tying it. The heap never holds more than `n` entries.
+/// The best `n` ids in any order, best score first. Ties use the
+/// dictionary's forward id even when searching in reverse-key order.
 pub(super) struct Best {
     heap: BinaryHeap<Kept>,
     n: usize,
@@ -55,12 +53,26 @@ impl Best {
         Self { heap: BinaryHeap::new(), n, count: 0 }
     }
 
+    /// For a forward scan, equal scores cannot displace earlier ids.
+    pub(super) fn would_accept(&self, score: i32) -> bool {
+        self.heap.len() < self.n || self.heap.peek().is_some_and(|worst| score > worst.score)
+    }
+
+    /// For an arbitrary id, consider both score and tie-breaker.
+    pub(super) fn accepts(&self, id: u32, score: i32) -> bool {
+        self.heap.len() < self.n
+            || self
+                .heap
+                .peek()
+                .is_some_and(|worst| (Kept { score, id }) < *worst)
+    }
+
     pub(super) fn push(&mut self, id: u32, score: i32) {
         self.count += 1;
         if self.heap.len() < self.n {
             self.heap.push(Kept { score, id });
         } else if let Some(mut worst) = self.heap.peek_mut()
-            && score > worst.score
+            && (Kept { score, id }) < *worst
         {
             *worst = Kept { score, id };
         }

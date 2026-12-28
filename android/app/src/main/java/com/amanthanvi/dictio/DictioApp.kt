@@ -5,22 +5,43 @@ import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 
 class DictioApp : Application() {
     val lexicon by lazy { Lexicon(this) }
-    val library by lazy { Library(filesDir) }
+    val library by lazy { Library(filesDir, loadInBackground = true) }
     internal val cache = SessionCache()
     internal var cacheEpoch by mutableIntStateOf(0)
         private set
+    internal val transfers = SavedTransfers()
 
     override fun onCreate() {
         super.onCreate()
-        // Overlap dictionary and shelf reads with Activity startup. Both lazy
-        // initializers publish a complete object before the UI can use it.
-        Thread({
-            lexicon.edition
-            library
-        }, "dictio-warmup").start()
+        // Queue the library read independently of the memory-mapped dictionary.
+        library
+        Thread({ lexicon.edition }, "dictio-warmup").start()
+    }
+
+    private var preparedSearch = false
+
+    // Only the main window needs suggestions. Keep selection lookups light
+    // and never refill a cache the system asked us to release during startup.
+    internal suspend fun prepareSearch() {
+        if (preparedSearch) return
+        preparedSearch = true
+        val epoch = cacheEpoch
+        val answers = withContext(Dispatchers.Default) {
+            ('a'..'z').map { letter ->
+                ensureActive()
+                val term = letter.toString()
+                term to lexicon.suggest(term)
+            }
+        }
+        if (epoch == cacheEpoch) {
+            for ((term, answer) in answers) cache.putSuggestions(term, answer)
+        }
     }
 
     override fun onTrimMemory(level: Int) {

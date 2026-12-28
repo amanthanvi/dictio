@@ -122,7 +122,14 @@ fun parseWordImport(
  * Merges incoming words after existing saved words, preserving exact capitalization, spelling,
  * and file order, while deduplicating exact matches against both existing words and earlier rows.
  */
-fun planSavedMerge(existing: List<String>, incoming: List<String>): SavedMergePlan {
+fun planSavedMerge(existing: List<String>, incoming: List<String>): SavedMergePlan =
+    indexedSavedMerge(existing, incoming).first
+
+// The membership index is already complete when the merge finishes.
+internal fun indexedSavedMerge(
+    existing: List<String>,
+    incoming: List<String>,
+): Pair<SavedMergePlan, Set<String>> {
     val seen = HashSet<String>((existing.size + incoming.size).coerceAtLeast(16) * 2)
     for (word in existing) seen.add(word)
 
@@ -136,12 +143,12 @@ fun planSavedMerge(existing: List<String>, incoming: List<String>): SavedMergePl
         }
     }
     if (added.isEmpty()) {
-        return SavedMergePlan(existing, emptyList(), duplicates)
+        return SavedMergePlan(existing, emptyList(), duplicates) to seen
     }
     val merged = ArrayList<String>(existing.size + added.size)
     merged.addAll(existing)
     merged.addAll(added)
-    return SavedMergePlan(merged, added, duplicates)
+    return SavedMergePlan(merged, added, duplicates) to seen
 }
 
 /** Formats an import outcome in plain, sanitized language covering added/duplicate/unavailable. */

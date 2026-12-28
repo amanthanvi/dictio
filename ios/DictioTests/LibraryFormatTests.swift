@@ -79,7 +79,7 @@ struct LibraryFormatTests {
         #expect(throws: SavedImportError.wordTooLong) {
             try LibraryFormat.parseImport(data: Data("word,part of speech,meaning,source\r\n\(word),,,\r\n".utf8), kind: .csv)
         }
-        #expect(Lexicon.shared.rows(["run\ncat", "go"]).map(\.word) == ["go"])
+        #expect(Lexicon.shared.rows(["run\ncat", "run\r\ncat", "go"]).map(\.word) == ["go"])
     }
 
     @Test func headerOnlyCSVProducesZeroEntriesAndPlainTextPreservesCaseAndOrder() throws {

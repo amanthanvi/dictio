@@ -5,18 +5,20 @@ Dictio is an English dictionary and thesaurus for iPhone, iPad and Android. The 
 ## Search
 
 - The app opens with the cursor in the search field.
-- Results update with each letter. The word as typed comes first, then words that start with it, most common first. Each result shows its meaning. The first is set larger and shows it in full.
+- Results update with each letter. The word as typed comes first, then words that start with it, most common first. Each result shows its meaning. On a phone the first match shows its opening meaning in full. In a wide window the list stays compact and the first match appears alongside it until the reader chooses an entry.
 - Capitals, accents, apostrophes and hyphens do not matter for finding a word. They decide the order when several words differ only by them, as *polish* and *Polish* do.
 - The first match includes a pronunciation when the meanings share one. Its highlighter saves or removes the word without leaving search.
 - Pressing Search opens the best match for the current query once. Editing or clearing the query, leaving search or choosing a result cancels a pending submission.
 - Each preview labels its opening meaning. For a clear inflection, the relationship appears above the base meaning. Ambiguous forms can list alternatives.
 - A spelling suggestion may lead when there is no literal match or only rare completions. It is marked as a question. Exact entries and familiar completions retain priority.
-- Long-press a result for save and copy. After an unsuccessful search, tap a wildcard example to edit it.
+- Long-press a result for save and copy. Tap a pattern example on the first screen or after an unsuccessful search to edit it.
 - `?` stands for one letter and `*` for any number.
 - A word or phrase that is mostly crude or offensive can be found, but is not suggested early, and is never listed as a related word of one that is not.
 
 ## Entries
 
+- Back returns to the previous passage or the original results. New search clears the field and puts the cursor back in it.
+- Jump to section goes to the top, a part of speech, an origin, the Thesaurus or nearby words when present. Section links keep working after more meanings are shown.
 - Words with separate origins, such as *bank* and *bank*, are numbered separately.
 - Each part of speech shows up to four meanings. The rest are one tap away. Prefer present-day senses. Keep register, region and usage warnings with their senses.
 - A word that is only a form of another opens that word and says so: *went* opens *go*, and *recieve* opens *receive*.
@@ -30,7 +32,7 @@ Dictio is an English dictionary and thesaurus for iPhone, iPad and Android. The 
 ## Saved and recent words
 
 - Saving a word highlights it wherever it appears.
-- Recent shows the last 200 entries opened. Clear appears beside the list when it has words and asks for confirmation. It preserves Saved and the history preference. About Dictio → Privacy & history lets the reader pause recording without erasing past visits. Typed text and inline previews are never recorded.
+- Recent shows the last 200 entries opened. Clear appears beside the list when it has words and asks for confirmation. It preserves Saved and the history preference. About Dictio → Privacy & history lets the reader pause recording without erasing past visits. Typed text, automatic wide-screen previews and inline definitions stay out of Recent.
 - From Saved, import a UTF-8 text file with one word or phrase per line, or a Dictio CSV. Imports append unseen words, keep case distinctions and retain entries unavailable in the current edition. The report counts additions, duplicates and unavailable words. A single import accepts up to 50,000 entries, 512 UTF-16 units per word and 16 MiB.
 - Export includes the word, part of speech or relationship, opening meaning and source. Removing from Saved offers Undo. A failed write must be reported, and unreadable data must be preserved.
 - Both lists are stored only on the device. Saved words are part of the device backup, which the owner controls. Recent words are excluded from it.

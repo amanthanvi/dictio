@@ -3,8 +3,8 @@ import Foundation
 
 /// The dictionary file and the Rust engine that reads it.
 ///
-/// The file is memory-mapped, so opening it costs nothing and lookups take well
-/// under a millisecond. Calls are safe from any thread.
+/// The app and extension map the bundled file in place. Calls are safe from
+/// any thread. Search runs off the main actor, including broad patterns.
 final class Lexicon: @unchecked Sendable {
     static let shared = Lexicon()
 
@@ -47,11 +47,11 @@ final class Lexicon: @unchecked Sendable {
     func rows(_ words: [String]) -> [Hit] {
         // An unavailable word imported from a quoted CSV field may itself
         // contain a line break. It cannot be a key in this line-based ABI.
-        let keys = words.filter { !$0.contains("\n") && !$0.contains("\r") }
+        let keys = words.filter { !$0.contains(where: \.isNewline) }
         return decode(call(keys.joined(separator: "\n")) { dictio_rows(pack, $0, $1) }) ?? []
     }
 
-    lazy var edition: Edition = decode(take(dictio_meta(pack))) ?? Edition(edition: "", headwords: 0, forms: 0)
+    @MainActor lazy var edition: Edition = decode(take(dictio_meta(pack))) ?? Edition(edition: "", headwords: 0, forms: 0)
 
     private func call(_ text: String, _ body: (UnsafePointer<UInt8>?, Int) -> DictioBytes) -> Data? {
         var text = text
