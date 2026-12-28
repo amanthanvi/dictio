@@ -1,8 +1,9 @@
 package com.amanthanvi.dictio
 
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -10,18 +11,17 @@ import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.isSpecified
+import androidx.compose.ui.graphics.takeOrElse
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextLayoutResult
@@ -32,7 +32,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.util.lerp
 
 /** Yellow always means a saved word. Nothing else uses it. */
 val Marker = Color(0xFFFFD60A)
@@ -79,40 +78,83 @@ fun DictioTheme(content: @Composable () -> Unit) {
     MaterialTheme(colorScheme = if (isSystemInDarkTheme()) Dark else Light, typography = Type, content = content)
 }
 
+private val MarkerSpec = tween<Float>(250)
+private val SavedSemantics = Modifier.semantics { stateDescription = "Saved" }
+
 /** A headword, drawn under a marker stroke when it is saved. */
 @Composable
 fun Headword(word: String, size: TextUnit, saved: Boolean, modifier: Modifier = Modifier, maxLines: Int = Int.MAX_VALUE) {
-    // Compose shortens this to nothing when the system has animations turned off.
-    val progress by animateFloatAsState(if (saved) 1f else 0f, tween(250), label = "marker")
-    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    // Most rows never toggle. Allocate the animation on the first change
+    // and read it while drawing so each frame skips composition and layout.
+    val initial = remember(word) { saved }
+    val animation = remember(word) { lazy(LazyThreadSafetyMode.NONE) { Animatable(if (initial) 1f else 0f) } }
+    val changing = saved != initial || animation.isInitialized()
+    if (changing) {
+        LaunchedEffect(animation, saved) {
+            animation.value.animateTo(if (saved) 1f else 0f, MarkerSpec)
+        }
+    }
+    val localStyle = LocalTextStyle.current
+    val style = remember(localStyle, size) {
+        localStyle.copy(
+            fontFamily = HeadwordFont, fontWeight = FontWeight.ExtraBold, fontSize = size, lineHeight = (size.value * 1.18f).sp,
+        )
+    }
+    val needsLayout = saved || changing
+    val layoutHolder = remember { arrayOfNulls<TextLayoutResult>(1) }
+    val onTextLayout: ((TextLayoutResult) -> Unit)? = if (needsLayout) {
+        remember(layoutHolder) { { layoutHolder[0] = it } }
+    } else {
+        null
+    }
+    val isPlainBlackInk = if (needsLayout) {
+        val contentColor = LocalContentColor.current
+        localStyle.color.takeOrElse { contentColor } == Color.Black && !localStyle.background.isSpecified
+    } else {
+        false
+    }
+    val drawModifier = if (needsLayout) {
+        modifier.drawWithContent {
+            val progress = if (changing) animation.value.value else 1f
+            val text = layoutHolder[0]
+            if (progress <= 0f || text == null) {
+                drawContent()
+                return@drawWithContent
+            }
+            val bleed = size.toPx() / 9f
+            val corner = CornerRadius(bleed * 0.75f)
+            fun lineWidth(i: Int) = text.getLineRight(i) - text.getLineLeft(i) + 2 * bleed
+            var remaining = Float.POSITIVE_INFINITY
+            if (progress < 1f) {
+                var total = 0f
+                for (i in 0 until text.lineCount) total += lineWidth(i)
+                remaining = total * progress
+            }
+            if (!isPlainBlackInk) drawContent()
+            for (i in 0 until text.lineCount) {
+                val width = minOf(remaining, lineWidth(i))
+                if (width <= 0f) break
+                val left = text.getLineLeft(i) - bleed
+                val top = text.getLineTop(i)
+                val bottom = text.getLineBottom(i)
+                drawRoundRect(Marker, Offset(left, top), Size(width, bottom - top), corner)
+                // In dark mode, only the covered portion should turn black.
+                if (!isPlainBlackInk) clipRect(left, top, left + width, bottom) {
+                    drawText(text, Color.Black, Offset.Zero)
+                }
+                remaining -= width
+            }
+            if (isPlainBlackInk) drawContent()
+        }
+    } else {
+        modifier
+    }
     Text(
         word,
-        modifier
-            .drawWithContent {
-                drawContent()
-                val text = layout ?: return@drawWithContent
-                val bleed = size.toPx() / 9
-                val lines = (0 until text.lineCount).map {
-                    Rect(text.getLineLeft(it) - bleed, text.getLineTop(it), text.getLineRight(it) + bleed, text.getLineBottom(it))
-                }
-                var ink = lerp(0f, lines.sumOf { it.width.toDouble() }.toFloat(), progress)
-                for (line in lines) {
-                    val width = ink.coerceIn(0f, line.width)
-                    ink -= line.width
-                    if (width <= 0f) break
-                    drawRoundRect(Marker, line.topLeft, Size(width, line.height), CornerRadius(bleed * 0.75f))
-                    // Ink stays black under the marker, in dark mode too.
-                    clipRect(line.left, line.top, line.left + width, line.bottom) {
-                        drawText(text, Color.Black, Offset.Zero)
-                    }
-                }
-            }
-            .semantics { if (saved) stateDescription = "Saved" },
-        style = LocalTextStyle.current.copy(
-            fontFamily = HeadwordFont, fontWeight = FontWeight.ExtraBold, fontSize = size, lineHeight = (size.value * 1.18f).sp,
-        ),
+        if (saved) drawModifier.then(SavedSemantics) else drawModifier,
+        style = style,
         maxLines = maxLines,
         overflow = TextOverflow.Ellipsis,
-        onTextLayout = { layout = it },
+        onTextLayout = onTextLayout,
     )
 }

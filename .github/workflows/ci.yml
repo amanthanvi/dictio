@@ -12,8 +12,15 @@ jobs:
   engine:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      # Each runner starts cold. Keep source lines for backtraces, but skip
+      # full debugger data and incremental caches that won't be reused.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@v7
-      - run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+      - run: rustup toolchain install stable --profile minimal --component clippy --component rustfmt && rustup default stable
+      - run: cargo fmt --all -- --check
       - run: cargo test --workspace --locked
+      - run: cargo test --locked -p dictio-core --example mobile_pack
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings

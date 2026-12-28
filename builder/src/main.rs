@@ -11,10 +11,19 @@
 
 mod edit;
 mod entry;
+mod preview;
 mod raw;
 mod wordnet;
 
-use std::{collections::{HashMap, HashSet}, error::Error, fs::File, io::Write, path::Path, process::Command, time::Instant};
+use std::{
+    collections::{HashMap, HashSet},
+    error::Error,
+    fs::File,
+    io::Write,
+    path::Path,
+    process::Command,
+    time::Instant,
+};
 
 use dictio_core::pack::{ALIAS, write};
 use dictio_core::text::key;
@@ -34,7 +43,12 @@ type Failure = Box<dyn Error + Send + Sync>;
 
 fn main() -> Result<(), Failure> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+    match args
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
         ["distill", dump, out] => distill(Path::new(dump), Path::new(out)),
         ["build", sources, edition, out] => build(Path::new(sources), edition, out, 19),
         ["build", sources, edition, out, "--draft"] => build(Path::new(sources), edition, out, 3),
@@ -46,8 +60,12 @@ fn main() -> Result<(), Failure> {
 fn read_raws(path: &Path) -> Result<Vec<Raw>, Failure> {
     // SAFETY: a local source file that nothing writes to during a build.
     let dump = unsafe { Mmap::map(&File::open(path)?)? };
-    let lines = dump.par_split(|&b| b == b'\n').filter(|line| !line.is_empty());
-    Ok(lines.map(serde_json::from_slice).collect::<Result<_, _>>()?)
+    let lines = dump
+        .par_split(|&b| b == b'\n')
+        .filter(|line| !line.is_empty());
+    Ok(lines
+        .map(serde_json::from_slice)
+        .collect::<Result<_, _>>()?)
 }
 
 fn distill(dump: &Path, out: &Path) -> Result<(), Failure> {
@@ -68,7 +86,11 @@ fn distill(dump: &Path, out: &Path) -> Result<(), Failure> {
 }
 
 /// Every headword with its finished entry. `only` limits the work to a few.
-fn edit_all(sources: &Path, frequency: &Frequency, only: Option<&[&str]>) -> Result<Vec<(String, Entry)>, Failure> {
+fn edit_all(
+    sources: &Path,
+    frequency: &Frequency,
+    only: Option<&[&str]>,
+) -> Result<Vec<(String, Entry)>, Failure> {
     let (raws, wordnet) = rayon::join(
         || read_raws(&sources.join("words.jsonl")),
         || wordnet::load(&gunzip(&sources.join("oewn/oewn-2025.xml.gz"))?[..]),
@@ -76,10 +98,21 @@ fn edit_all(sources: &Path, frequency: &Frequency, only: Option<&[&str]>) -> Res
     let (mut raws, mut wordnet) = (raws?, wordnet?);
     // Stable, so records for one word keep the order of its page.
     raws.par_sort_by(|a, b| a.word.cmp(&b.word));
-    let pages: Vec<&[Raw]> = raws.chunk_by(|a, b| a.word == b.word).filter(|p| edit::defines_something(p)).collect();
-    let known = |w: &str| pages.binary_search_by(|p| p[0].word.as_str().cmp(w)).is_ok();
+    let pages: Vec<&[Raw]> = raws
+        .chunk_by(|a, b| a.word == b.word)
+        .filter(|p| edit::defines_something(p))
+        .collect();
+    let known = |w: &str| {
+        pages
+            .binary_search_by(|p| p[0].word.as_str().cmp(w))
+            .is_ok()
+    };
     let wanted = |w: &str| only.is_none_or(|o| o.contains(&w));
-    let crude: HashSet<&str> = pages.par_iter().filter(|p| edit::crude(p)).map(|p| p[0].word.as_str()).collect();
+    let crude: HashSet<&str> = pages
+        .par_iter()
+        .filter(|p| edit::crude(p))
+        .map(|p| p[0].word.as_str())
+        .collect();
     let context = edit::Context {
         known: &known,
         zipf: &|w| frequency.zipf(w).unwrap_or(0.0),
@@ -96,25 +129,68 @@ fn edit_all(sources: &Path, frequency: &Frequency, only: Option<&[&str]>) -> Res
     let mut extra: Vec<(String, String, &str)> = pages
         .par_iter()
         .flat_map_iter(|p| p.iter())
-        .flat_map_iter(|r| edit::inflections(&r.word, &r.forms).into_iter().map(|(f, how)| (f, r.word.clone(), how)))
+        .flat_map_iter(|r| {
+            edit::inflections(&r.word, &r.forms)
+                .into_iter()
+                .map(|(f, how)| (f, r.word.clone(), how))
+        })
         .filter(|(f, ..)| wanted(f) && !known(f) && !edit::periphrastic(f))
         .collect();
     extra.par_sort();
     extra.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);
     entries.extend(extra.chunk_by(|a, b| a.0 == b.0).map(|same| {
-        let see = same.iter().map(|(_, word, how)| (word.clone(), format!("{how} {word}"))).collect();
-        (same[0].0.clone(), Entry { see, ..Entry::default() })
+        let see = same
+            .iter()
+            .map(|(_, word, how)| (word.clone(), format!("{how} {word}")))
+            .collect();
+        (
+            same[0].0.clone(),
+            Entry {
+                see,
+                ..Entry::default()
+            },
+        )
     }));
 
+    // The small "show" command needs the same base articles as a full build.
+    if only.is_some() {
+        for _ in 0..3 {
+            let bases: HashSet<_> = entries
+                .iter()
+                .filter_map(|(_, e)| e.see.first().map(|(word, _)| word.as_str()))
+                .filter(|word| !entries.iter().any(|(w, _)| w == word))
+                .collect();
+            if bases.is_empty() {
+                break;
+            }
+            let additional: Vec<_> = bases
+                .into_iter()
+                .filter_map(|word| {
+                    let page = pages[pages
+                        .binary_search_by(|p| p[0].word.as_str().cmp(word))
+                        .ok()?];
+                    Some((word.to_owned(), edit::entry(word, page, &context)))
+                })
+                .collect();
+            entries.extend(additional);
+        }
+    }
     entries.retain(|(_, e)| !e.see.is_empty() || !e.words.is_empty());
     for (word, e) in &mut entries {
+        if word == "alot" {
+            // The frequent spacing error and the spelling of "allot" both exist.
+            e.see.sort_by_key(|(base, _)| base != "a lot");
+        }
         e.thesaurus = wordnet.remove(word).unwrap_or_default();
         if !crude.contains(word.as_str()) {
             for group in &mut e.thesaurus {
+                group.opposite.retain(|w| !crude.contains(w.as_str()));
                 group.similar.retain(|w| !crude.contains(w.as_str()));
             }
-            e.thesaurus.retain(|g| !g.similar.is_empty() || !g.opposite.is_empty());
+            e.thesaurus
+                .retain(|g| !g.similar.is_empty() || !g.opposite.is_empty());
         }
+        edit::refine_groups(word, e);
     }
     // Returning this memory piece by piece takes longer than the work above.
     drop(crude);
@@ -124,8 +200,15 @@ fn edit_all(sources: &Path, frequency: &Frequency, only: Option<&[&str]>) -> Res
 
 fn show(sources: &Path, words: &[&str]) -> Result<(), Failure> {
     let frequency = Frequency::load(sources)?;
-    for (word, entry) in edit_all(sources, &frequency, Some(words))? {
-        println!("{}", serde_json::json!({ "word": word, "preview": preview(&entry), "entry": entry }));
+    let entries = edit_all(sources, &frequency, Some(words))?;
+    let previews = preview::summaries(&entries);
+    for ((word, entry), preview) in entries.into_iter().zip(previews) {
+        if words.contains(&word.as_str()) {
+            println!(
+                "{}",
+                serde_json::json!({ "word": word, "preview": preview, "entry": entry })
+            );
+        }
     }
     Ok(())
 }
@@ -137,14 +220,18 @@ fn build(sources: &Path, edition: &str, output: &str, level: i32) -> Result<(), 
     let entries = edit_all(sources, &frequency, None)?;
     step(&format!("edited {} headwords", entries.len()));
 
-    let variants: HashMap<String, edit::Variant> =
-        entries.par_iter().filter_map(|(w, e)| Some((w.clone(), edit::variant(e)?))).collect();
+    let variants: HashMap<String, edit::Variant> = entries
+        .par_iter()
+        .filter_map(|(w, e)| Some((w.clone(), edit::variant(e)?)))
+        .collect();
+    let previews = preview::summaries(&entries);
     let mut items: Vec<write::Item> = entries
         .into_par_iter()
-        .map(|(word, e)| write::Item {
+        .zip(previews)
+        .map(|((word, e), preview)| write::Item {
             key: key(&word),
             rank: rank(&word, &e, &frequency),
-            preview: preview(&e),
+            preview,
             json: serde_json::to_string(&e).expect("serialisable"),
             display: word,
         })
@@ -153,7 +240,11 @@ fn build(sources: &Path, edition: &str, output: &str, level: i32) -> Result<(), 
     let capital = |i: &write::Item| i.display.chars().any(char::is_uppercase);
     items.par_sort_by(|a, b| {
         let fuller = b.json.len().cmp(&a.json.len());
-        a.key.cmp(&b.key).then(capital(a).cmp(&capital(b))).then(fuller).then(a.display.cmp(&b.display))
+        a.key
+            .cmp(&b.key)
+            .then(capital(a).cmp(&capital(b)))
+            .then(fuller)
+            .then(a.display.cmp(&b.display))
     });
     lower_lesser_spellings(&mut items, &variants);
 
@@ -166,12 +257,23 @@ fn build(sources: &Path, edition: &str, output: &str, level: i32) -> Result<(), 
 
     let compressed: Vec<(usize, usize, Vec<u8>)> = write::blocks(&items, BLOCK)
         .into_par_iter()
-        .map(|(first, b)| (first, b.len(), zstd::bulk::compress(&b, level).expect("compress")))
+        .map(|(first, b)| {
+            (
+                first,
+                b.len(),
+                zstd::bulk::compress(&b, level).expect("compress"),
+            )
+        })
         .collect();
     let raw_size: usize = compressed.iter().map(|c| c.1).sum();
     let pack = write::assemble(&items, &compressed, &meta.to_string());
     std::fs::write(output, &pack)?;
-    step(&format!("{} MB from {} MB in {} blocks. {meta}", pack.len() / 1_000_000, raw_size / 1_000_000, compressed.len()));
+    step(&format!(
+        "{} MB from {} MB in {} blocks. {meta}",
+        pack.len() / 1_000_000,
+        raw_size / 1_000_000,
+        compressed.len()
+    ));
     Ok(())
 }
 
@@ -196,11 +298,16 @@ impl Frequency {
             Words(Vec<String>),
             Header(serde::de::IgnoredAny),
         }
-        let rows: Vec<Row> = rmp_serde::from_slice(&gunzip(&sources.join("wordfreq/large_en.msgpack.gz"))?)?;
+        let rows: Vec<Row> =
+            rmp_serde::from_slice(&gunzip(&sources.join("wordfreq/large_en.msgpack.gz"))?)?;
         let mut out = HashMap::new();
         for (centibels, row) in rows.into_iter().skip(1).enumerate() {
             if let Row::Words(words) = row {
-                out.extend(words.into_iter().map(|w| (w, 9.0 - centibels as f32 / 100.0)));
+                out.extend(
+                    words
+                        .into_iter()
+                        .map(|w| (w, 9.0 - centibels as f32 / 100.0)),
+                );
             }
         }
         Ok(Frequency(out))
@@ -210,7 +317,10 @@ impl Frequency {
         let lower = word.to_lowercase().replace('’', "'");
         self.0.get(&lower).copied().or_else(|| {
             // A phrase is rarer than its rarest word.
-            let parts: Vec<f32> = lower.split([' ', '-']).map(|p| self.0.get(p).copied().unwrap_or(0.0)).collect();
+            let parts: Vec<f32> = lower
+                .split([' ', '-'])
+                .map(|p| self.0.get(p).copied().unwrap_or(0.0))
+                .collect();
             (parts.len() > 1).then(|| (parts.iter().copied().fold(9.0, f32::min) - 1.5).max(0.0))
         })
     }
@@ -218,9 +328,22 @@ impl Frequency {
 
 /// How prominent a word is in suggestions, from 0 to 127, plus the alias bit.
 fn rank(word: &str, e: &Entry, frequency: &Frequency) -> u8 {
-    let senses: usize = e.words.iter().flat_map(|h| &h.parts).map(|p| p.senses.len()).sum();
+    let senses: usize = e
+        .words
+        .iter()
+        .flat_map(|h| &h.parts)
+        .map(|p| p.senses.len())
+        .sum();
     let common = frequency.zipf(word).unwrap_or(0.0) * 15.0;
     let mut rank = (common + senses.min(8) as f32).min(127.0) as u8;
+    // Component frequencies underestimate fixed expressions relative to a
+    // literal combination of common words (e.g. "break the Internet").
+    if matches!(
+        word,
+        "break the ice" | "red herring" | "piece of cake" | "take into account" | "in spite of"
+    ) {
+        rank = rank.max(72);
+    }
     if e.crude {
         rank = rank.saturating_sub(45);
     }
@@ -261,23 +384,48 @@ fn gloss(item: &write::Item) -> &str {
 /// it long without making it important.
 fn listing(item: &write::Item) -> bool {
     let names = ["surname", "given name", "number of", "placename", "Any of"];
-    let places = ["A town", "A village", "A city", "A hamlet", "A suburb", "A census", "An unincorporated", "A small", "A local"];
-    names.iter().any(|w| gloss(item).contains(w)) || places.iter().any(|w| gloss(item).starts_with(w))
+    let places = [
+        "A town",
+        "A village",
+        "A city",
+        "A hamlet",
+        "A suburb",
+        "A census",
+        "An unincorporated",
+        "A small",
+        "A local",
+    ];
+    names.iter().any(|w| gloss(item).contains(w))
+        || places.iter().any(|w| gloss(item).starts_with(w))
 }
 
 /// Which of several spellings, sorted lowercase first and then by length, is
 /// the one people mostly mean.
-fn leading_spelling(items: &[write::Item], group: &[usize], variants: &HashMap<String, edit::Variant>) -> usize {
+fn leading_spelling(
+    items: &[write::Item],
+    group: &[usize],
+    variants: &HashMap<String, edit::Variant>,
+) -> usize {
     let first = &items[group[0]];
     let own = |n: usize| items[n].rank & ALIAS == 0;
     let initialism = |n: usize| items[n].display.chars().skip(1).any(char::is_uppercase);
-    let name = || group.iter().copied().find(|&n| own(n) && !initialism(n) && !gloss(&items[n]).contains(" form of "));
+    let name = || {
+        group
+            .iter()
+            .copied()
+            .find(|&n| own(n) && !initialism(n) && !gloss(&items[n]).contains(" form of "))
+    };
     if let Some(v) = variants.get(&first.display) {
         // `tv` names *TV* as its base. `matt` is only an odd spelling of one
         // meaning of *mat*, so *Matt* is likelier.
-        let base = group.iter().copied().find(|&n| items[n].display == v.base && own(n));
+        let base = group
+            .iter()
+            .copied()
+            .find(|&n| items[n].display == v.base && own(n));
         let other = || group.iter().copied().find(|&n| own(n));
-        return base.or_else(|| name().or_else(other).filter(|_| v.narrow)).unwrap_or(group[0]);
+        return base
+            .or_else(|| name().or_else(other).filter(|_| v.narrow))
+            .unwrap_or(group[0]);
     }
     if initialism(group[0]) {
         // Without a lowercase entry, "tim" is *Tim* before TIM.
@@ -289,27 +437,9 @@ fn leading_spelling(items: &[write::Item], group: &[usize], variants: &HashMap<S
     // Names are rarer than words, unless there is much more to say about the
     // name: nearly every "english" is *English*.
     let fuller = |n: usize| items[n].json.len() * 4 > first.json.len() * 7;
-    group[1..].iter().copied().find(|&n| own(n) && !initialism(n) && !listing(&items[n]) && fuller(n)).unwrap_or(group[0])
-}
-
-fn preview(e: &Entry) -> String {
-    if let Some((_, text)) = e.see.first() {
-        return format!("\t{text}");
-    }
-    let mut pos: Vec<&str> = Vec::new();
-    for p in e.words.iter().flat_map(|h| &h.parts) {
-        if !pos.contains(&p.pos.as_str()) {
-            pos.push(&p.pos);
-        }
-    }
-    let mut first = e.words.first().and_then(|h| h.parts.first()).and_then(|p| p.senses.first());
-    // Some meanings only introduce the ones under them.
-    let heading = |s: &entry::Sense| {
-        s.gloss.ends_with(':') || ["Senses ", "Mental senses ", "To do with "].iter().any(|p| s.gloss.starts_with(p))
-    };
-    if let Some(inner) = first.filter(|s| heading(s)).and_then(|s| s.sub.first()) {
-        first = Some(inner);
-    }
-    let gloss = first.map(|s| s.gloss.as_str());
-    format!("{}\t{}", pos.join(", "), gloss.unwrap_or_default())
+    group[1..]
+        .iter()
+        .copied()
+        .find(|&n| own(n) && !initialism(n) && !listing(&items[n]) && fuller(n))
+        .unwrap_or(group[0])
 }

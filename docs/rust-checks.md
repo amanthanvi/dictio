@@ -2,31 +2,46 @@
 
 For everyday edits, run the [Rust checks](../README.md#building) in your checkout. Cargo already reuses its build directory.
 
-To compare committed revisions without switching branches, give each snapshot fresh sources and reuse a Cargo target directory for the series. Use this only for trusted revisions in one worktree, one check at a time. Start from the repository root and stay in the same shell.
+The snapshot helper below is for a POSIX-style shell on macOS or Linux with Git, `mktemp` and `tar` supporting `-m`. On Windows, use the [checkout commands](../README.md#building) instead.
+
+To compare trusted commits without switching branches, run one check at a time from the repository root in the same shell. Start a new series for a clean build. If file timestamps may repeat or move backwards, start a new series for every check.
 
 ```sh
-mkdir -p target &&
-series=$(mktemp -d "$PWD/target/checks.XXXXXXXX")
+series=$(mkdir -p target && mktemp -d "$PWD/target/checks.XXXXXXXX")
 ```
 
-For each revision, set `rev` to the commit you want to check. This excludes uncommitted edits. The `-m` in `tar -xm` gives the files fresh modification times. Keeping an older commit's timestamps can make Cargo run a previous snapshot's test binary.
+Define this helper once. Each call verifies the archived commit and extracts fresh sources into a new directory. The `-m` in `tar -xm` gives files fresh timestamps so Cargo can detect changes when switching to an older commit. Each series keeps its own build outputs and intermediate files. Local Cargo configuration, including settings in parent directories, still applies.
+
+The example uses the current workspace and [CI commands](../.github/workflows/ci.yml). Check the chosen revision's workspace inputs and workflow first. Omit the formatting check or the `mobile_pack` test only if that revision's workflow lacks it.
 
 ```sh
-rev=HEAD
-snapshot=$(mktemp -d "${series:?}/src.XXXXXXXX") &&
-git archive --output="$snapshot/src.tar" "$rev" Cargo.toml Cargo.lock core builder &&
-tar -xm -f "$snapshot/src.tar" -C "$snapshot"
-```
-
-After extraction succeeds, run the checks. To check the same snapshot again, repeat just this block.
-
-```sh
-(
-    cd "${snapshot:?}" && test -f Cargo.toml || exit 1
-    export CARGO_TARGET_DIR="${series:?}/target"
+check_snapshot() (
+    if [ "$#" -ne 1 ] || [ -z "$1" ]; then
+        echo "Pass exactly one revision to check_snapshot" >&2
+        exit 1
+    fi
+    commit=$(git rev-parse --verify --end-of-options "${1}^{commit}") || exit 1
+    snapshot=$(mktemp -d "${series:?}/src.XXXXXXXX") || exit 1
+    git archive --output="$snapshot/src.tar" "$commit" Cargo.toml Cargo.lock core builder || exit 1
+    archived=$(git get-tar-commit-id < "$snapshot/src.tar") || exit 1
+    if [ "$archived" != "$commit" ]; then
+        echo "Expected $commit, got $archived" >&2
+        exit 1
+    fi
+    tar -xm -f - -C "$snapshot" < "$snapshot/src.tar" || exit 1
+    cd "$snapshot" && test -f Cargo.toml || exit 1
+    printf 'Checking %s\n' "$commit"
+    export CARGO_TARGET_DIR="$series/target" || exit 1
+    export CARGO_BUILD_BUILD_DIR="$CARGO_TARGET_DIR" || exit 1
+    cargo fmt --all -- --check &&
     cargo test --workspace --locked &&
+    cargo test --locked -p dictio-core --example mobile_pack &&
     cargo clippy --workspace --all-targets --locked -- -D warnings
 )
 ```
 
-The first run builds dependencies. For another revision, keep `series` and repeat the extraction and checks. Start a new series whenever a clean build is required.
+Pass one revision on **every** run, even for a rerun. Compare the printed commit ID with the one you intend to test. Use the full commit ID in place of `HEAD` to pin the run. Uncommitted source changes are excluded.
+
+```sh
+check_snapshot HEAD
+```

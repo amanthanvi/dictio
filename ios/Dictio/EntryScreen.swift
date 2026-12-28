@@ -1,64 +1,90 @@
-import AVFoundation
 import SwiftUI
 
 struct EntryScreen: View {
     @Environment(Library.self) private var library
+    @Environment(\.colorScheme) private var colorScheme
     var route: Route
     var open: (Route) -> Void
     /// Missing when the search field is already on screen beside the entry.
     var newSearch: (() -> Void)?
+    var recordsVisit = true
 
-    @State private var page: Page?
-    @State private var speaker = AVSpeechSynthesizer()
-
-    init(route: Route, open: @escaping (Route) -> Void, newSearch: (() -> Void)?) {
-        self.route = route
-        self.open = open
-        self.newSearch = newSearch
-        // Read here and not in a task, so that the push shows the entry at once.
-        _page = State(initialValue: Lexicon.shared.page(route.word, stay: route.stay))
-    }
+    @State private var showTitle = false
+    @State private var speechOwner = UUID()
 
     var body: some View {
-        if let page {
+        if let plan = route.plan {
+            let page = plan.page
             let saved = library.isSaved(page.word)
-            EntryView(page: page) { open(Route(word: $0, stay: $1)) }
+            let canSpeak = SelectedSpeech.canSpeak(page)
+            EntryView(plan: plan, newSearch: newSearch, headingVisibility: { showTitle = !$0 }) { open(Route(word: $0, stay: $1)) }
+                // Keep the native Back label stable when another entry covers this one.
+                .navigationTitle("")
                 .navigationBarTitleDisplayMode(.inline)
+                .toolbarBackground(Color(.systemBackground), for: .navigationBar)
+                .toolbarBackgroundVisibility(.visible, for: .navigationBar)
+                .toolbarColorScheme(colorScheme, for: .navigationBar)
                 .toolbar {
+                    if showTitle {
+                        ToolbarItem(placement: .principal) {
+                            Text(page.word).font(.headline).lineLimit(1).accessibilityAddTraits(.isHeader)
+                        }
+                    }
                     ToolbarItemGroup(placement: .topBarTrailing) {
                         // The system voice knows one way to say each spelling,
-                        // which would be wrong half the time for "lead" or "bow".
-                        if page.entry.words.flatMap(\.parts).allSatisfy(\.ipa.isEmpty) {
-                            Button("Say it", systemImage: "speaker.wave.2") { say(page.word) }
+                        // which would be wrong half the time for "lead", "bow", or "read".
+                        if canSpeak {
+                            SpeakToolbarButton(word: page.word, owner: speechOwner) {
+                                plan.notice.message = "English speech voice unavailable"
+                                AccessibilityNotification.Announcement("English speech voice unavailable").post()
+                            }
                         }
-                        ShareLink(item: page.plainText)
+                        ShareLink(item: SharedEntry(page: page), preview: SharePreview(page.word))
                     }
-                    ToolbarSpacer(.fixed, placement: .topBarTrailing)
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button(saved ? "Remove highlight" : "Highlight and save", systemImage: "highlighter") {
-                            library.setSaved(page.word, !saved)
-                        }
-                        .symbolVariant(saved ? .fill : .none)
-                    }
-                    if let newSearch {
-                        ToolbarSpacer(.flexible, placement: .bottomBar)
-                        ToolbarItem(placement: .bottomBar) {
-                            Button("New search", systemImage: "magnifyingglass", action: newSearch)
+                    if newSearch == nil {
+                        ToolbarSpacer(.fixed, placement: .topBarTrailing)
+                        ToolbarItem(placement: .topBarTrailing) {
+                            EntrySaveButton(word: page.word)
                         }
                     }
                 }
                 .sensoryFeedback(.selection, trigger: saved)
-                .onAppear { library.record(page.word) }
+                .task(id: canSpeak && recordsVisit) {
+                    if canSpeak && recordsVisit {
+                        EntrySpeaker.shared.warmUpIfNeeded()
+                    }
+                }
+                .onChange(of: recordsVisit, initial: true) {
+                    if recordsVisit { route.recordVisit(in: library) }
+                }
+                .onDisappear { EntrySpeaker.shared.stopIfOwned(by: speechOwner) }
         } else {
             ContentUnavailableView("“\(route.word)” is not in this edition", systemImage: "character.book.closed")
         }
     }
+}
 
-    private func say(_ word: String) {
-        let speech = AVSpeechUtterance(string: word)
-        let language = AVSpeechSynthesisVoice.currentLanguageCode()
-        speech.voice = AVSpeechSynthesisVoice(language: language.hasPrefix("en") ? language : "en-US")
-        speaker.stopSpeaking(at: .immediate)
-        speaker.speak(speech)
+/// Observes `EntrySpeaker` in isolation so off-main voice discovery never invalidates `EntryScreen`.
+private struct SpeakToolbarButton: View {
+    let word: String
+    let owner: UUID
+    let onUnavailable: @MainActor () -> Void
+    private let speaker = EntrySpeaker.shared
+
+    var body: some View {
+        if speaker.availability != .unavailable {
+            Button("Say it", systemImage: "speaker.wave.2") {
+                speaker.request(word, owner: owner, onUnavailable: onUnavailable)
+            }
+        }
+    }
+}
+
+/// Build the text only when a share destination actually asks for it.
+private struct SharedEntry: Transferable {
+    let page: Page
+
+    static var transferRepresentation: some TransferRepresentation {
+        ProxyRepresentation(exporting: { $0.page.plainText })
     }
 }
