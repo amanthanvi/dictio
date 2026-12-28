@@ -64,6 +64,109 @@ struct SearchTests {
         #expect(search.displayed?.results.hits.map(\.word) == words)
     }
 
+    @Test func latePreviewCannotReplaceASelectionOrItsOpenDefinition() throws {
+        let selected = Route(word: "serene")
+        let late = Route(word: "serene")
+        let plan = try #require(selected.plan)
+        let source = ProseID(sense: 0, example: -1)
+        let hit = Hit(word: "calm", pos: "adjective", gloss: "Peaceful", form: false)
+        let definition = InlineDefinition(source: source, index: 0, hit: hit)
+        var path = ReadingPath()
+        path.trail = [selected]
+        path.automaticPreview = late
+        #expect(path.preview == nil)
+        plan.preview.show(definition)
+        path.trail.append(Route(word: hit.word))
+        path.automaticPreview = Route(word: "serenity")
+        #expect(!path.followsPreview)
+        path.trail.removeLast()
+        #expect(path.trail.first === selected)
+        #expect(path.trail.first?.plan?.preview.current == definition)
+    }
+
+    @Test func onlyTheOriginalPreviewOwnsTheReturnTrip() {
+        let source = Route(word: "serene")
+        var path = ReadingPath()
+        path.automaticPreview = source
+        #expect(path.automaticPreview === source)
+        path.trail = [source, Route(word: "calm")]
+        path.automaticPreview = nil
+        #expect(path.automaticPreview == nil)
+        #expect(path.followsPreview)
+        #expect(path.preview === source)
+        path.trail = [Route(word: "serene"), Route(word: "calm")]
+        #expect(path.trail.first == source)
+        #expect(!path.followsPreview)
+        path.trail = []
+        path.automaticPreview = nil
+        #expect(path.preview == nil)
+    }
+
+    @Test func firstLettersServeTheDictionaryWithoutRecordingAQuery() async throws {
+        let search = Search()
+        await search.prepareFirstLetters()
+        #expect(search.query.isEmpty)
+        #expect(search.displayed == nil)
+        #expect(!search.hasDisplayed)
+        for letter in "abcdefghijklmnopqrstuvwxyz" {
+            let term = String(letter)
+            search.edit(term) { _ in Issue.record("Typing must not open an entry") }
+            let request = try #require(search.request)
+            #expect(search.job == nil)
+            #expect(!search.needsLookup(for: request))
+            #expect(search.hasDisplayed)
+            let expected = Lexicon.shared.suggest(term)
+            #expect(search.displayed?.results == expected)
+            #expect(search.submit() == expected.hits.first?.word)
+            #expect(search.submit() == nil)
+            search.query = ""
+            #expect(!search.hasDisplayed)
+            #expect(search.displayed == nil)
+        }
+        for term in ["A", "é", "?", "*", "my"] {
+            search.query = term
+            let request = try #require(search.request)
+            #expect(search.needsLookup(for: request))
+        }
+    }
+
+    @Test func preparedLetterSupersedesAWildcardWaitingForReturn() async throws {
+        let lookup = try await begin("*ology")
+        #expect(search.submit() == nil)
+        let task = Task { await search.prepareFirstLetters() }
+        for letter in "abcdefghijklmnopqrstuvwxyz" {
+            let call = try await gate.next()
+            #expect(call.term == String(letter))
+            let hit = Hit(word: call.term, pos: "noun", gloss: "Example", form: false)
+            call.reply.resume(returning: Suggestions(hits: [hit], guess: false))
+        }
+        await task.value
+        #expect(search.displayed == nil)
+        #expect(search.term == "*ology")
+        search.edit(" s ") { _ in Issue.record("An edit must cancel the previous Return") }
+        checkAnswer("s", "s")
+        #expect(await lookup.finish("biology") == nil)
+        #expect(search.submit() == "s")
+        #expect(search.submit() == nil)
+        await search.prepareFirstLetters()
+        #expect(await gate.count == 27)
+    }
+
+    @Test func cancelledPreparationLeavesNormalSearchAvailable() async throws {
+        let task = Task { await search.prepareFirstLetters() }
+        let first = try await gate.next()
+        #expect(first.term == "a")
+        task.cancel()
+        first.reply.resume(returning: Suggestions(hits: [
+            Hit(word: "abandoned", pos: "noun", gloss: "Example", form: false),
+        ], guess: false))
+        await task.value
+        #expect(await gate.count == 1)
+        let real = try await begin("a")
+        #expect(await real.finish("a") == nil)
+        checkAnswer("a", "a")
+    }
+
     @Test func pendingSubmitUsesTheCurrentLookupOnce() async throws {
         let lookup = try await begin("*ology")
         #expect(search.submit() == nil)

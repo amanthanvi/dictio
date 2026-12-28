@@ -47,6 +47,9 @@ final class Search {
                 recentAnswers.removeAll()
                 displayed = nil
                 if hasDisplayed { hasDisplayed = false }
+            } else if next.utf8.count == 1, let answer = firstLetters[next] {
+                displayed = answer
+                if !hasDisplayed { hasDisplayed = true }
             } else if let answer = recentAnswers.last(where: { $0.term == next }) {
                 displayed = answer
             }
@@ -73,10 +76,31 @@ final class Search {
     @ObservationIgnored private var generation: UInt64 = 0
     @ObservationIgnored private var recentAnswers: [Answer] = []
     @ObservationIgnored private(set) var job: Task<Void, Never>?
+    @ObservationIgnored private var firstLetters: [String: Answer] = [:]
     private let lookup: Lookup
 
     init(lookup: @escaping Lookup = Search.systemLookup) {
         self.lookup = lookup
+    }
+
+    /// Fixed dictionary results only. Typing never waits for preparation
+    /// and finishing the work never replaces an active search.
+    func prepareFirstLetters() async {
+        guard firstLetters.isEmpty, !Task.isCancelled else { return }
+        let answers = await Self.readFirstLetters(using: lookup)
+        if !Task.isCancelled { firstLetters = answers }
+    }
+
+    @concurrent nonisolated private static func readFirstLetters(using lookup: Lookup) async -> [String: Answer] {
+        var results: [String: Answer] = [:]
+        for letter in "abcdefghijklmnopqrstuvwxyz" {
+            guard !Task.isCancelled else { break }
+            let term = String(letter)
+            if let suggestions = await lookup(term), !suggestions.hits.isEmpty {
+                results[term] = Answer(term: term, results: suggestions)
+            }
+        }
+        return results
     }
 
     func needsLookup(for request: Request) -> Bool {

@@ -1,34 +1,52 @@
 import SwiftUI
 
+/// A preview can finish loading after Return or a tap has opened an entry.
+/// Once the reader picks a result or follows a link, keep the source page
+/// and its reading position for Back.
+struct ReadingPath {
+    var trail: [Route] = []
+    var preview: Route?
+
+    var automaticPreview: Route? {
+        get { trail.isEmpty ? preview : nil }
+        set { if trail.isEmpty { preview = newValue } }
+    }
+
+    var followsPreview: Bool {
+        guard let preview else { return false }
+        // Two visits to the same word compare equal but own separate inline definitions.
+        return trail.first === preview
+    }
+}
+
 /// The words opened so far are the layout's only state. A narrow window pushes
 /// them over the list. A wide one shows them beside it, so rotating or resizing
 /// draws the same trail differently and never loses the reader's place.
 struct RootScreen: View {
     @Environment(\.horizontalSizeClass) private var width
-    @State private var trail: [Route] = []
+    @State private var path = ReadingPath()
     @State private var search = Search()
-    @State private var preview: Route?
 
     var body: some View {
         if width == .regular {
             NavigationSplitView {
                 SearchScreen(
-                    search: search, inSidebar: true, selected: trail.first?.word,
-                    preview: trail.isEmpty ? preview?.word : nil, open: select
+                    search: search, inSidebar: true, selected: path.trail.first?.word,
+                    preview: path.automaticPreview?.word, open: select
                 )
                 .navigationSplitViewColumnWidth(min: 300, ideal: 360, max: 420)
             } detail: {
                 NavigationStack(path: Binding(
-                    get: { Array(trail.dropFirst()) },
+                    get: { Array(path.trail.dropFirst()) },
                     set: { suffix in
-                        guard !trail.dropFirst().elementsEqual(suffix) else { return }
-                        if suffix.isEmpty, preview != nil { returnToPreview() }
-                        else { trail = trail.prefix(1) + suffix }
+                        guard !path.trail.dropFirst().elementsEqual(suffix) else { return }
+                        if suffix.isEmpty, path.followsPreview { returnToPreview() }
+                        else { path.trail = path.trail.prefix(1) + suffix }
                     }
                 )) {
                     Group {
-                        if let first = trail.first ?? preview {
-                            EntryScreen(route: first, open: drillIn, newSearch: nil, recordsVisit: first !== preview)
+                        if let first = path.trail.first ?? path.preview {
+                            EntryScreen(route: first, open: drillIn, newSearch: nil, recordsVisit: first !== path.preview)
                                 .id(first)
                                 .simultaneousGesture(TapGesture().onEnded { search.focusRequest = nil })
                         } else {
@@ -36,7 +54,9 @@ struct RootScreen: View {
                         }
                     }
                     .background {
-                        if trail.isEmpty { PreviewSelection(search: search, preview: $preview) }
+                        if path.trail.isEmpty {
+                            PreviewSelection(search: search, preview: $path.automaticPreview)
+                        }
                     }
                     .navigationDestination(for: Route.self) { route in
                         EntryScreen(route: route, open: drillIn, newSearch: nil)
@@ -46,20 +66,20 @@ struct RootScreen: View {
             }
             .onAppear {
                 // Back may have revealed the source page in a compact window.
-                if trail.count == 1, trail.first === preview { returnToPreview() }
+                if path.trail.count == 1, path.followsPreview { returnToPreview() }
             }
         } else {
-            NavigationStack(path: $trail) {
+            NavigationStack(path: $path.trail) {
                 SearchScreen(search: search, inSidebar: false, selected: nil, open: select)
                     .navigationDestination(for: Route.self) { route in
-                        EntryScreen(route: route, open: drillIn, newSearch: startOver, recordsVisit: route !== preview)
+                        EntryScreen(route: route, open: drillIn, newSearch: startOver, recordsVisit: route !== path.preview)
                     }
             }
-            .onChange(of: trail, initial: true) {
+            .onChange(of: path.trail, initial: true) {
                 // Folding away the sidebar can reveal search without a pop.
                 // A later lookup must not inherit the discarded preview.
-                if trail.isEmpty {
-                    preview = nil
+                if path.trail.isEmpty {
+                    if path.preview != nil { path.preview = nil }
                     search.holdsPreview = false
                 }
             }
@@ -68,7 +88,7 @@ struct RootScreen: View {
 
     private func returnToPreview() {
         search.holdsPreview = true
-        trail = []
+        path.trail = []
     }
 
     /// Picking from the list replaces what is open. Keep the existing scroll
@@ -76,24 +96,23 @@ struct RootScreen: View {
     private func select(_ word: String) {
         search.focusRequest = nil
         search.holdsPreview = false
-        if let first = trail.first, first.word == word, !first.stay {
-            preview = nil
-            if trail.count > 1 { trail = [first] }
+        if let first = path.trail.first, first.word == word, !first.stay {
+            if path.preview != nil { path.preview = nil }
+            if path.trail.count > 1 { path.trail = [first] }
             return
         }
         var selection = Transaction()
         selection.disablesAnimations = true
-        let next = preview.flatMap { $0.word == word ? $0 : nil } ?? Route(word: word)
-        withTransaction(selection) { trail = [next] }
-        preview = nil
+        let next = path.preview.flatMap { $0.word == word ? $0 : nil } ?? Route(word: word)
+        withTransaction(selection) { path = ReadingPath(trail: [next]) }
     }
 
     private func drillIn(_ route: Route) {
-        if trail.isEmpty, let first = preview {
+        if path.trail.isEmpty, let first = path.preview {
             guard first != route else { return }
-            trail = [first, route]
-        } else if trail.last != route {
-            trail.append(route)
+            path.trail = [first, route]
+        } else if path.trail.last != route {
+            path.trail.append(route)
         }
     }
 
@@ -103,7 +122,7 @@ struct RootScreen: View {
         withTransaction(reset) {
             search.query = ""
             search.focusRequest = UUID()
-            if width != .regular { trail = [] }
+            if width != .regular { path.trail = [] }
         }
     }
 }
@@ -145,6 +164,13 @@ struct SearchScreen: View {
         .onAppear {
             search.resume(on: screen)
             edit(search.query)
+        }
+        .task(priority: .utility) {
+            // Keep preparation out of the keyboard transition and off the critical launch path.
+            for await _ in NotificationCenter.default.notifications(named: UIResponder.keyboardDidShowNotification) {
+                await search.prepareFirstLetters()
+                return
+            }
         }
         .onDisappear { search.pause(on: screen) }
         .onChange(of: selected) { search.resetSubmission(selected: selected) }
