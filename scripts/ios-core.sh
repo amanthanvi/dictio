@@ -17,7 +17,7 @@ fi
 
 # Xcode's SDK settings would otherwise leak into host build scripts.
 env -u SDKROOT -u LIBRARY_PATH IPHONEOS_DEPLOYMENT_TARGET="$IPHONEOS_DEPLOYMENT_TARGET" \
-  cargo rustc --manifest-path "$root/core/Cargo.toml" --lib --release --target "$target" --crate-type staticlib
+  cargo rustc --locked --manifest-path "$root/core/Cargo.toml" --lib --release --target "$target" --crate-type staticlib
 
 out="$root/ios/build/core/$PLATFORM_NAME"
 mkdir -p "$out"

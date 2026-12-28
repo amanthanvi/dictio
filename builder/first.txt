@@ -2,53 +2,109 @@
 # narrow one first. Everything else keeps its place below.
 # word | part of speech | how the meaning starts
 # The build stops if a line no longer matches, so check it against a new edition.
+accommodate | verb | To provide sufficient space for.
 after | preposition | Subsequently to
 any | determiner | One at all
+API | noun | Initialism of application programming interface
+bastard | noun | A contemptible, inconsiderate
 be | verb | As a copulative verb
+black hole | noun | A region of spacetime
+bougie | adjective | Behaving like or pertaining
+bummer | noun | A disappointment
 but | conjunction | However, although
 can | verb | To be able to.
+carry out | verb | To execute or perform
+caught | verb | simple past and past participle of catch
+chuffed | adjective | Very pleased
 club | noun | An association of members
+come across | verb | To find, usually
+crack | verb | To break apart under force
+crap | noun | Something worthless or of poor quality
+cripple | verb | To damage seriously
 data | noun | Material recorded
 date | noun | A specific day
 deal | noun | An agreement between
+digest | verb | To separate (the food)
+dope | noun | Any of various recreational substances
 easy | adjective | Requiring little skill
+ere | preposition | Before; sooner
+Eskimo | noun | A member of a group of indigenous peoples
 even | adverb | In reality
+fag | noun | A cigarette.
+fair | adjective | Just.
+farthing | noun | Former British unit
 fast | adjective | Moving with great speed
 felt | verb | simple past and past participle of feel
 for | preposition | Directed at
+frame | noun | Anything composed of parts fitted
+fungi | noun | plural of fungus
 guy | noun | A man or boy
+gyp | verb | To cheat or swindle
+hang out | verb | To spend time with somebody
+idea | noun | More generally, any result of mental activity
 industry | noun | Businesses of the same type
+interest | noun | A great attention and concern from someone
 just | adverb | Only, simply
 leave | verb | To depart
+legit | adjective | Legitimate; legal
 list | noun | A register or roll
+look up | verb | To obtain, or seek to obtain
 loose | adjective | Not fixed in place
 mark | noun | Characteristic, sign
 may | verb | To have permission
+mean | verb | To convey (a meaning).
 media | noun | The means and institutions
 might | verb | Used to indicate conditional
+moron | noun | A stupid person
 now | adverb | At the present time
 office | noun | A room, set of rooms, or building
 on | preposition | Indicating position
 other | determiner | Not the one
 over | preposition | Expressing spatial
 party | noun | A group of people gathered
+pharaoh | noun | The supreme ruler of Ancient Egypt
+plan | noun | A set of intended actions
 press | verb | To exert weight
+protocol | noun | A set of formal rules
+pussy | noun | A cat.
+red herring | noun | A clue, information
+refuse | verb | To decline (a request
+result | noun | That which results; the conclusion
 room | noun | A separate part of a building
+run in | verb | To arrest;
+run out | verb | To use up or consume all
+shook | verb | simple past of shake
+simp | noun | A simple person lacking
 since | preposition | From
 sound | noun | A sensation perceived
+spam | noun | Any undesired electronic
 staff | noun | People employed
+stan | noun | An extremely obsessive fan
 still | adverb | Up to a time
+strike | verb | To have a sharp or sudden physical effect
 style | noun | A particular manner of creating
+sus | adjective | Suspicious; raising
+taken | verb | past participle of take
 team | noun | Any group of people
+telegraph | noun | The electrical device
+tell | verb | Social senses of communicating
+tentative | adjective | Uncertain; subject
 term | noun | A unit or component with a certain meaning
 thou | pronoun | Nominative singular
 track | noun | A road or other similar
+train | noun | Connected sequence of people or things.
+treat | verb | To handle, deal with or behave towards
+troll | noun | a giant supernatural being
 trying | verb |
 union | noun | A trade union
 us | pronoun | Me and at least one other person, including
+use | verb | To utilize or employ.
 via | preposition | By way of
+visit | verb | To go and meet (a person) as an act of friendliness
 wall | noun | Each of the substantial
 way | noun | A method or manner
+whilst | conjunction | Synonym of while.
 win | verb | To triumph
 with | preposition | In the company of
+world | noun | The Earth, especially in a geopolitical
 ye | pronoun | You (the people

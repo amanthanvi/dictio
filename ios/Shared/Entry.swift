@@ -8,7 +8,7 @@ struct Edition: Decodable {
 
 struct Suggestions: Decodable, Equatable {
     var hits: [Hit]
-    /// The hits are near spellings, because nothing starts with the query.
+    /// The leading answer is a suggested correction.
     var guess: Bool
 }
 
@@ -16,12 +16,13 @@ struct Hit: Decodable, Equatable, Identifiable {
     var word: String
     var pos: String
     var gloss: String
-    /// Only a form of another word, as `gloss` explains.
+    /// Redirects to a base word. A resolved form has its relation in pos.
     var form: Bool
+    var ipa: String?
     var id: String { word }
 }
 
-struct Page: Decodable {
+struct Page: Decodable, Sendable {
     var word: String
     /// Set when a form such as "went" led here.
     var via: Via?
@@ -77,7 +78,7 @@ struct Part: Decodable {
     var groups: [Related]
 }
 
-struct Sense: Decodable {
+struct Sense: Decodable, Sendable {
     var label: String
     var gloss: String
     var to: String
