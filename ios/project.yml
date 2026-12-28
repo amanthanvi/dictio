@@ -7,7 +7,7 @@ settings:
   base:
     SWIFT_VERSION: "6.0"
     MARKETING_VERSION: "1.0.0"
-    CURRENT_PROJECT_VERSION: "35"
+    CURRENT_PROJECT_VERSION: "38"
     DEVELOPMENT_TEAM: 3SW53F7NYJ
     CODE_SIGN_STYLE: Automatic
     TARGETED_DEVICE_FAMILY: "1,2"
@@ -28,10 +28,33 @@ targets:
     platform: iOS
     sources: [Dictio, Shared, { path: Resources, buildPhase: resources }, { path: ../licenses/NOTICES.txt, buildPhase: resources }]
     postCompileScripts:
-      - name: Copy the dictionary
-        inputFiles: [$(SRCROOT)/../build/en.dictio]
+      - name: Index the dictionary
+        inputFiles:
+          - $(SRCROOT)/../build/en.dictio
+          - $(SRCROOT)/../Cargo.toml
+          - $(SRCROOT)/../Cargo.lock
+          - $(SRCROOT)/../core/Cargo.toml
+          - $(SRCROOT)/../core/examples/mobile_pack.rs
+          - $(SRCROOT)/../core/src/automaton.rs
+          - $(SRCROOT)/../core/src/ffi.rs
+          - $(SRCROOT)/../core/src/jni.rs
+          - $(SRCROOT)/../core/src/lib.rs
+          - $(SRCROOT)/../core/src/pack.rs
+          - $(SRCROOT)/../core/src/pack/mobile.rs
+          - $(SRCROOT)/../core/src/pack/patterns.rs
+          - $(SRCROOT)/../core/src/search.rs
+          - $(SRCROOT)/../core/src/share.rs
+          - $(SRCROOT)/../core/src/text.rs
+          - $(SRCROOT)/../core/src/wildcard.rs
+          - $(SRCROOT)/../scripts/mobile-pack.sh
         outputFiles: [$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/en.dictio]
-        script: 'cp -c "$SCRIPT_INPUT_FILE_0" "$SCRIPT_OUTPUT_FILE_0" 2>/dev/null || cp "$SCRIPT_INPUT_FILE_0" "$SCRIPT_OUTPUT_FILE_0"'
+        script: |
+          set -eu
+          # Keep incomplete builds and temporary files outside the signed bundle.
+          "$SRCROOT/../scripts/mobile-pack.sh" "$TARGET_TEMP_DIR/en.dictio"
+          # The downloaded file can have mktemp's owner-only permissions.
+          chmod 0644 "$TARGET_TEMP_DIR/en.dictio"
+          mv -f "$TARGET_TEMP_DIR/en.dictio" "$SCRIPT_OUTPUT_FILE_0"
     dependencies: [{ target: Engine }, { target: DictioAction }]
     settings:
       base:
@@ -51,11 +74,11 @@ targets:
     entitlements: &entitlements
       path: Dictio/Dictio.entitlements
       properties:
-        com.apple.security.application-groups: [group.com.amanthanvi.Dictio]
+        com.apple.security.application-groups: [group.com.amanthanvi.dictio]
   DictioAction:
     type: app-extension
     platform: iOS
-    sources: [DictioAction, Shared, { path: Resources/AtkinsonHyperlegibleNext-ExtraBold.ttf, buildPhase: resources }, { path: Resources/PrivacyInfo.xcprivacy, buildPhase: resources }]
+    sources: [DictioAction, Shared, { path: Resources/AtkinsonHyperlegibleNext-ExtraBold.ttf, buildPhase: resources }]
     dependencies: [{ target: Engine }]
     settings:
       base:
@@ -76,7 +99,7 @@ targets:
     entitlements:
       path: DictioAction/DictioAction.entitlements
       properties:
-        com.apple.security.application-groups: [group.com.amanthanvi.Dictio]
+        com.apple.security.application-groups: [group.com.amanthanvi.dictio]
   DictioTests:
     type: bundle.unit-test
     platform: iOS

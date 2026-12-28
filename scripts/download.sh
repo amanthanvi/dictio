@@ -4,5 +4,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 . data/edition.env
-curl -fsSL -o "$2" "$RELEASES/data-$EDITION/$1" 2>/dev/null ||
-  gh release download "data-$EDITION" --pattern "$1" --output "$2" --clobber
+release=data-$EDITION
+if [ "$1" = words.jsonl.zst ]; then release=data-$SOURCE_EDITION; fi
+curl -fsSL -o "$2" "$RELEASES/$release/$1" 2>/dev/null ||
+  gh release download "$release" --pattern "$1" --output "$2" --clobber

@@ -1,0 +1,1054 @@
+# Machine-selected stratified evaluation sample for Dictio.
+# Provenance: source=machine, generated deterministically from edition=2026-10-30 (1439159 records).
+# Reproducible via: cargo run --profile builder --example quality -p dictio-core -- sample <pack> --count 1050
+word	stratum	origin_rank	origin_alias
+of	rank_top	119	0
+to	rank_top	119	0
+and	rank_top	118	0
+in	rank_top	117	0
+that	rank_top	113	0
+it	rank_top	112	0
+is	rank_top	111	0
+this	rank_top	110	0
+as	rank_top	109	0
+at	rank_top	108	0
+he	rank_top	108	0
+not	rank_top	108	0
+by	rank_top	107	0
+from	rank_top	107	0
+or	rank_top	106	0
+we	rank_top	106	0
+all	rank_top	105	0
+his	rank_top	105	0
+if	rank_top	105	0
+one	rank_top	105	0
+so	rank_top	105	0
+they	rank_top	105	0
+about	rank_top	104	0
+an	rank_top	104	0
+like	rank_top	104	0
+me	rank_top	104	0
+will	rank_top	104	0
+more	rank_top	103	0
+no	rank_top	103	0
+out	rank_top	103	0
+up	rank_top	103	0
+what	rank_top	103	0
+when	rank_top	103	0
+there	rank_top	102	0
+which	rank_top	102	0
+your	rank_top	102	0
+how	rank_top	101	0
+she	rank_top	101	0
+some	rank_top	101	0
+who	rank_top	101	0
+IS	rank_top	100	0
+it's	rank_top	100	0
+my	rank_top	100	0
+our	rank_top	100	0
+don't	rank_top	99	0
+into	rank_top	99	0
+only	rank_top	99	0
+then	rank_top	99	0
+two	rank_top	99	0
+back	rank_top	98	0
+her	rank_top	98	0
+him	rank_top	98	0
+most	rank_top	98	0
+much	rank_top	98	0
+their	rank_top	98	0
+well	rank_top	98	0
+AS	rank_top	97	0
+because	rank_top	97	0
+day	rank_top	97	0
+here	rank_top	97	0
+need	rank_top	97	0
+really	rank_top	97	0
+right	rank_top	97	0
+them	rank_top	97	0
+HE	rank_top	96	0
+You	rank_top	96	0
+before	rank_top	96	0
+down	rank_top	96	0
+got	rank_top	96	0
+great	rank_top	96	0
+its	rank_top	96	0
+off	rank_top	96	0
+through	rank_top	96	0
+very	rank_top	96	0
+why	rank_top	96	0
+year	rank_top	96	0
+also	rank_top	95	0
+home	rank_top	95	0
+last	rank_top	95	0
+long	rank_top	95	0
+look	rank_top	95	0
+love	rank_top	95	0
+man	rank_top	95	0
+same	rank_top	95	0
+something	rank_top	95	0
+than	rank_top	95	0
+too	rank_top	95	0
+while	rank_top	95	0
+around	rank_top	94	0
+between	rank_top	94	0
+help	rank_top	94	0
+high	rank_top	94	0
+little	rank_top	94	0
+many	rank_top	94	0
+own	rank_top	94	0
+part	rank_top	94	0
+state	rank_top	94	0
+three	rank_top	94	0
+I'm	rank_top	93	0
+ME	rank_top	93	0
+again	rank_top	93	0
+against	rank_top	93	0
+big	rank_top	93	0
+end	rank_top	93	0
+game	rank_top	93	0
+must	rank_top	93	0
+never	rank_top	93	0
+next	rank_top	93	0
+place	rank_top	93	0
+school	rank_top	93	0
+such	rank_top	93	0
+sure	rank_top	93	0
+thing	rank_top	93	0
+under	rank_top	93	0
+without	rank_top	93	0
+another	rank_top	92	0
+away	rank_top	92	0
+company	rank_top	92	0
+family	rank_top	92	0
+free	rank_top	92	0
+let	rank_top	92	0
+lot	rank_top	92	0
+name	rank_top	92	0
+night	rank_top	92	0
+number	rank_top	92	0
+put	rank_top	92	0
+real	rank_top	92	0
+used	rank_top	92	0
+He	rank_top	91	0
+business	rank_top	91	0
+care	rank_top	91	0
+case	rank_top	91	0
+change	rank_top	91	0
+ever	rank_top	91	0
+full	rank_top	91	0
+god	rank_top	91	0
+government	rank_top	91	0
+however	rank_top	91	0
+live	rank_top	91	0
+nothing	rank_top	91	0
+person	rank_top	91	0
+please	rank_top	91	0
+public	rank_top	91	0
+read	rank_top	91	0
+start	rank_top	91	0
+that's	rank_top	91	0
+top	rank_top	91	0
+until	rank_top	91	0
+years	rank_top	91	0
+yet	rank_top	91	0
+AN	rank_top	90	0
+American	rank_top	90	0
+bad	rank_top	90	0
+both	rank_top	90	0
+can't	rank_top	90	0
+country	rank_top	90	0
+each	rank_top	90	0
+enough	rank_top	90	0
+far	rank_top	90	0
+four	rank_top	90	0
+general	rank_top	90	0
+head	rank_top	90	0
+job	rank_top	90	0
+later	rank_top	90	0
+less	rank_top	90	0
+line	rank_top	90	0
+music	rank_top	90	0
+open	rank_top	90	0
+order	rank_top	90	0
+power	rank_top	90	0
+service	rank_top	90	0
+side	rank_top	90	0
+stop	rank_top	90	0
+things	rank_top	90	0
+today	rank_top	90	0
+white	rank_top	90	0
+yes	rank_top	90	0
+you're	rank_top	90	0
+different	rank_high	89	0
+problem	rank_high	89	0
+talk	rank_high	89	0
+true	rank_high	89	0
+happy	rank_high	88	0
+north	rank_high	88	0
+bring	rank_high	87	0
+meet	rank_high	87	0
+near	rank_high	87	0
+chance	rank_high	86	0
+land	rank_high	86	0
+self	rank_high	86	0
+alone	rank_high	85	0
+gold	rank_high	85	0
+hot	rank_high	85	0
+interest	rank_high	85	0
+myself	rank_high	85	0
+private	rank_high	85	0
+sense	rank_high	85	0
+source	rank_high	85	0
+tax	rank_high	85	0
+whatever	rank_high	85	0
+brother	rank_high	84	0
+fall	rank_high	84	0
+fun	rank_high	84	0
+legal	rank_high	84	0
+paper	rank_high	84	0
+super	rank_high	84	0
+cross	rank_high	83	0
+culture	rank_high	83	0
+economic	rank_high	83	0
+professional	rank_high	83	0
+saying	rank_high	83	0
+services	rank_high	83	0
+ten	rank_high	83	0
+travel	rank_high	83	0
+attention	rank_high	82	0
+bar	rank_high	82	0
+battle	rank_high	82	0
+county	rank_high	82	0
+movement	rank_high	82	0
+movie	rank_high	82	0
+population	rank_high	82	0
+pro	rank_high	82	0
+sister	rank_high	82	0
+wife	rank_high	82	0
+captain	rank_high	81	0
+dr	rank_high	81	0
+dream	rank_high	81	0
+global	rank_high	81	0
+grand	rank_high	81	0
+holy	rank_high	81	0
+master	rank_high	81	0
+opinion	rank_high	81	0
+secret	rank_high	81	0
+talking	rank_high	81	0
+April	rank_high	80	0
+attempt	rank_high	80	0
+click	rank_high	80	0
+despite	rank_high	80	0
+difficult	rank_high	80	0
+environment	rank_high	80	0
+fresh	rank_high	80	0
+missing	rank_high	80	0
+mobile	rank_high	80	0
+realize	rank_high	80	0
+receive	rank_high	80	0
+slow	rank_high	80	0
+standing	rank_high	80	0
+December	rank_high	79	0
+Israel	rank_high	79	0
+cast	rank_high	79	0
+goal	rank_high	79	0
+knowing	rank_high	79	0
+status	rank_high	79	0
+stick	rank_high	79	0
+surprise	rank_high	79	0
+themselves	rank_high	79	0
+waiting	rank_high	79	0
+walking	rank_high	79	0
+wine	rank_high	79	0
+Spanish	rank_high	78	0
+agreement	rank_high	78	0
+changed	rank_high	78	0
+committee	rank_high	78	0
+crew	rank_high	78	0
+exercise	rank_high	78	0
+factor	rank_high	78	0
+governor	rank_high	78	0
+necessary	rank_high	78	0
+nuclear	rank_high	78	0
+presence	rank_high	78	0
+sky	rank_high	78	0
+sport	rank_high	78	0
+stress	rank_high	78	0
+transport	rank_high	78	0
+warm	rank_high	78	0
+YouTube	rank_high	77	0
+aren't	rank_high	77	0
+boys	rank_high	77	0
+designed	rank_high	77	0
+desire	rank_high	77	0
+extreme	rank_high	77	0
+fill	rank_high	77	0
+hundred	rank_high	77	0
+joke	rank_high	77	0
+learning	rank_high	77	0
+ma	rank_high	77	0
+provided	rank_high	77	0
+rates	rank_high	77	0
+split	rank_high	77	0
+watching	rank_high	77	0
+weak	rank_high	77	0
+zero	rank_high	77	0
+Adam	rank_high	76	0
+branch	rank_high	76	0
+constant	rank_high	76	0
+creative	rank_high	76	0
+dirty	rank_high	76	0
+fruit	rank_high	76	0
+initial	rank_high	76	0
+item	rank_high	76	0
+southern	rank_high	76	0
+squad	rank_high	76	0
+task	rank_high	76	0
+tool	rank_high	76	0
+Mrs	rank_high	75	0
+attitude	rank_high	75	0
+emergency	rank_high	75	0
+hanging	rank_high	75	0
+lesson	rank_high	75	0
+louis	rank_high	75	0
+mixed	rank_high	75	0
+mostly	rank_high	75	0
+perform	rank_high	75	0
+pink	rank_high	75	0
+pocket	rank_high	75	0
+reaction	rank_high	75	0
+relative	rank_high	75	0
+semi	rank_high	75	0
+serving	rank_high	75	0
+settlement	rank_high	75	0
+stable	rank_high	75	0
+awful	rank_high	74	0
+castle	rank_high	74	0
+combined	rank_high	74	0
+commitment	rank_high	74	0
+confirmed	rank_high	74	0
+controlled	rank_high	74	0
+custom	rank_high	74	0
+dangerous	rank_high	74	0
+dollar	rank_high	74	0
+extension	rank_high	74	0
+greater	rank_high	74	0
+literature	rank_high	74	0
+marry	rank_high	74	0
+mystery	rank_high	74	0
+op	rank_high	74	0
+opened	rank_high	74	0
+organic	rank_high	74	0
+owner	rank_high	74	0
+pet	rank_high	74	0
+remote	rank_high	74	0
+removed	rank_high	74	0
+sensitive	rank_high	74	0
+skill	rank_high	74	0
+soil	rank_high	74	0
+ugly	rank_high	74	0
+valley	rank_high	74	0
+violent	rank_high	74	0
+you'd	rank_high	74	0
+Rio	rank_high	73	0
+connect	rank_high	73	0
+educational	rank_high	73	0
+exit	rank_high	73	0
+extend	rank_high	73	0
+fate	rank_high	73	0
+highway	rank_high	73	0
+instant	rank_high	73	0
+juice	rank_high	73	0
+monitor	rank_high	73	0
+regarding	rank_high	73	0
+resort	rank_high	73	0
+spell	rank_high	73	0
+storage	rank_high	73	0
+tears	rank_high	73	0
+vital	rank_high	73	0
+voting	rank_high	73	0
+Guys	rank_high	72	0
+To	rank_high	72	0
+adding	rank_high	72	0
+bite	rank_high	72	0
+collected	rank_high	72	0
+devil	rank_high	72	0
+focused	rank_high	72	0
+gods	rank_high	72	0
+grave	rank_high	72	0
+hockey	rank_high	72	0
+incredible	rank_high	72	0
+jury	rank_high	72	0
+margin	rank_high	72	0
+premium	rank_high	72	0
+quest	rank_high	72	0
+regardless	rank_high	72	0
+regret	rank_high	72	0
+rocket	rank_high	72	0
+shore	rank_high	72	0
+unable	rank_high	72	0
+worship	rank_high	72	0
+Thursday	rank_high	71	0
+West	rank_high	71	0
+advertising	rank_high	71	0
+alright	rank_high	71	0
+brick	rank_high	71	0
+charter	rank_high	71	0
+chronic	rank_high	71	0
+confirm	rank_high	71	0
+creation	rank_high	71	0
+crossed	rank_high	71	0
+elected	rank_high	71	0
+experiment	rank_high	71	0
+fiscal	rank_high	71	0
+gym	rank_high	71	0
+haha	rank_high	71	0
+involve	rank_high	71	0
+ken	rank_high	71	0
+makeup	rank_high	71	0
+permit	rank_high	71	0
+pole	rank_high	71	0
+promised	rank_high	71	0
+reform	rank_high	71	0
+seeking	rank_high	71	0
+severe	rank_high	71	0
+singles	rank_high	71	0
+suffer	rank_high	71	0
+weren't	rank_high	71	0
+Norman	rank_high	70	0
+Tim	rank_high	70	0
+attractive	rank_high	70	0
+audio	rank_high	70	0
+beating	rank_high	70	0
+boards	rank_high	70	0
+bubble	rank_high	70	0
+civilian	rank_high	70	0
+confident	rank_high	70	0
+designer	rank_high	70	0
+difficulty	rank_high	70	0
+forum	rank_high	70	0
+garbage	rank_high	70	0
+gentle	rank_high	70	0
+hammer	rank_high	70	0
+happiness	rank_high	70	0
+he'll	rank_high	70	0
+impressive	rank_high	70	0
+infinite	rank_high	70	0
+legislation	rank_high	70	0
+pa	rank_high	70	0
+pepper	rank_high	70	0
+pie	rank_high	70	0
+protected	rank_high	70	0
+recommended	rank_high	70	0
+timing	rank_high	70	0
+interface	rank_mid	69	0
+pleased	rank_mid	69	0
+Dublin	rank_mid	68	0
+foul	rank_mid	68	0
+intimate	rank_mid	68	0
+platinum	rank_mid	68	0
+stones	rank_mid	68	0
+um	rank_mid	68	0
+adjacent	rank_mid	67	0
+anal	rank_mid	67	0
+enforce	rank_mid	67	0
+grateful	rank_mid	67	0
+holder	rank_mid	67	0
+interference	rank_mid	67	0
+tourism	rank_mid	67	0
+eternal	rank_mid	66	0
+molly	rank_mid	66	0
+sleeve	rank_mid	66	0
+sunset	rank_mid	66	0
+hosting	rank_mid	65	0
+pt	rank_mid	65	0
+syndrome	rank_mid	65	0
+Bell	rank_mid	64	0
+IBM	rank_mid	64	0
+Lyon	rank_mid	64	0
+abused	rank_mid	64	0
+affordable	rank_mid	64	0
+elaborate	rank_mid	64	0
+laughter	rank_mid	64	0
+resistant	rank_mid	64	0
+adjusted	rank_mid	63	0
+authorized	rank_mid	63	0
+corridor	rank_mid	63	0
+lump	rank_mid	63	0
+occurring	rank_mid	63	0
+simultaneously	rank_mid	63	0
+spear	rank_mid	63	0
+PA	rank_mid	62	0
+displacement	rank_mid	62	0
+poke	rank_mid	62	0
+veil	rank_mid	62	0
+Adelaide	rank_mid	61	0
+Chester	rank_mid	61	0
+dolly	rank_mid	61	0
+furnace	rank_mid	61	0
+gifted	rank_mid	61	0
+mango	rank_mid	61	0
+pursuing	rank_mid	61	0
+Cook	rank_mid	60	0
+caller	rank_mid	60	0
+decorative	rank_mid	60	0
+dots	rank_mid	60	0
+enabling	rank_mid	60	0
+mic	rank_mid	60	0
+monitors	rank_mid	60	0
+plunge	rank_mid	60	0
+regeneration	rank_mid	60	0
+sincerely	rank_mid	60	0
+Ricky	rank_mid	59	0
+bunk	rank_mid	59	0
+capita	rank_mid	59	0
+hm	rank_mid	59	0
+outdoors	rank_mid	59	0
+unhealthy	rank_mid	59	0
+Theodore	rank_mid	58	0
+curator	rank_mid	58	0
+incorporation	rank_mid	58	0
+latch	rank_mid	58	0
+magnet	rank_mid	58	0
+noun	rank_mid	58	0
+planetary	rank_mid	58	0
+How	rank_mid	57	0
+Philippine	rank_mid	57	0
+Vaughan	rank_mid	57	0
+Zionist	rank_mid	57	0
+anyhow	rank_mid	57	0
+hazardous	rank_mid	57	0
+jealousy	rank_mid	57	0
+multiplayer	rank_mid	57	0
+negatively	rank_mid	57	0
+ole	rank_mid	57	0
+ruining	rank_mid	57	0
+supplemental	rank_mid	57	0
+theoretically	rank_mid	57	0
+voluntarily	rank_mid	57	0
+JC	rank_mid	56	0
+Lara	rank_mid	56	0
+SSR	rank_mid	56	0
+aquatic	rank_mid	56	0
+knicks	rank_mid	56	0
+piggy	rank_mid	56	0
+presumed	rank_mid	56	0
+quake	rank_mid	56	0
+respectful	rank_mid	56	0
+submerged	rank_mid	56	0
+teresa	rank_mid	56	0
+zack	rank_mid	56	0
+Algerian	rank_mid	55	0
+Audrey	rank_mid	55	0
+Stamford	rank_mid	55	0
+USS	rank_mid	55	0
+conveniently	rank_mid	55	0
+filmmaker	rank_mid	55	0
+flask	rank_mid	55	0
+granddaughter	rank_mid	55	0
+hugely	rank_mid	55	0
+planner	rank_mid	55	0
+primal	rank_mid	55	0
+provoking	rank_mid	55	0
+swollen	rank_mid	55	0
+viva	rank_mid	55	0
+Hobart	rank_mid	54	0
+Kelley	rank_mid	54	0
+auntie	rank_mid	54	0
+bastion	rank_mid	54	0
+checker	rank_mid	54	0
+collier	rank_mid	54	0
+confinement	rank_mid	54	0
+diverted	rank_mid	54	0
+fritz	rank_mid	54	0
+lordship	rank_mid	54	0
+modeled	rank_mid	54	0
+sparse	rank_mid	54	0
+volunteering	rank_mid	54	0
+yielding	rank_mid	54	0
+brazen	rank_mid	53	0
+circling	rank_mid	53	0
+fg	rank_mid	53	0
+layered	rank_mid	53	0
+multiplier	rank_mid	53	0
+nostalgic	rank_mid	53	0
+reversing	rank_mid	53	0
+temperance	rank_mid	53	0
+tripod	rank_mid	53	0
+BF	rank_mid	52	0
+Rene	rank_mid	52	0
+Uber	rank_mid	52	0
+angled	rank_mid	52	0
+camo	rank_mid	52	0
+carte	rank_mid	52	0
+inadvertently	rank_mid	52	0
+loophole	rank_mid	52	0
+outspoken	rank_mid	52	0
+proclamation	rank_mid	52	0
+pyramids	rank_mid	52	0
+radiate	rank_mid	52	0
+scarcely	rank_mid	52	0
+thinning	rank_mid	52	0
+DoJ	rank_mid	51	0
+POS	rank_mid	51	0
+Prophet	rank_mid	51	0
+Tx	rank_mid	51	0
+USP	rank_mid	51	0
+Virgo	rank_mid	51	0
+annotated	rank_mid	51	0
+appreciating	rank_mid	51	0
+corvette	rank_mid	51	0
+eroded	rank_mid	51	0
+pitted	rank_mid	51	0
+simplistic	rank_mid	51	0
+sizable	rank_mid	51	0
+thundering	rank_mid	51	0
+unfounded	rank_mid	51	0
+Dorchester	rank_mid	50	0
+Ethereum	rank_mid	50	0
+Moffat	rank_mid	50	0
+NEA	rank_mid	50	0
+Student's	rank_mid	50	0
+accolade	rank_mid	50	0
+baffling	rank_mid	50	0
+checkmate	rank_mid	50	0
+cleanliness	rank_mid	50	0
+francesca	rank_mid	50	0
+handset	rank_mid	50	0
+inline	rank_mid	50	0
+lightening	rank_mid	50	0
+proximal	rank_mid	50	0
+reopening	rank_mid	50	0
+shen	rank_mid	50	0
+slashed	rank_mid	50	0
+veterinarian	rank_low	49	0
+idyllic	rank_low	48	0
+windfall	rank_low	48	0
+Marius	rank_low	47	0
+McCabe	rank_low	47	0
+pothole	rank_low	47	0
+intracellular	rank_low	46	0
+substandard	rank_low	46	0
+lindy	rank_low	45	0
+underprivileged	rank_low	45	0
+Valery	rank_low	43	0
+candida	rank_low	43	0
+cosmological	rank_low	43	0
+leadoff	rank_low	42	0
+spongy	rank_low	42	0
+Huma	rank_low	41	0
+Lyell	rank_low	41	0
+afoul	rank_low	41	0
+Gregson	rank_low	40	0
+WMS	rank_low	40	0
+Tosca	rank_low	39	0
+ballot chasing	rank_low	39	0
+e-motorcycle	rank_low	39	0
+get down to brass nails	rank_low	39	0
+grand lodge	rank_low	39	0
+mine-clearing	rank_low	39	0
+self-assured	rank_low	39	0
+concrete canyon	rank_low	38	0
+whip-jack	rank_low	38	0
+Allred	rank_low	37	0
+Cottage Grove	rank_low	37	0
+blind alley	rank_low	37	0
+butterfly net	rank_low	37	0
+earth-drake	rank_low	37	0
+framed decision	rank_low	37	0
+hospitality box	rank_low	37	0
+prosperity theology	rank_low	37	0
+troy weight	rank_low	37	0
+ur-form	rank_low	37	0
+yield to maturity	rank_low	37	0
+Llorente	rank_low	36	0
+agricultural surplus	rank_low	36	0
+ill-bred	rank_low	36	0
+slate blue	rank_low	36	0
+thirteen to the dozen	rank_low	36	0
+time warp	rank_low	36	0
+trade surplus	rank_low	36	0
+window envelope	rank_low	36	0
+Atlas Mountain Dog	rank_low	35	0
+Sunny Slopes	rank_low	35	0
+cheapo	rank_low	35	0
+conservatorship	rank_low	35	0
+male bot	rank_low	35	0
+self-applause	rank_low	35	0
+side-splitting	rank_low	35	0
+small packet	rank_low	35	0
+street performer	rank_low	35	0
+workwear	rank_low	35	0
+Ksenia	rank_low	34	0
+apex predator	rank_low	34	0
+blowpipe	rank_low	34	0
+chilling effect	rank_low	34	0
+debase	rank_low	34	0
+drip-dry	rank_low	34	0
+jump salty	rank_low	34	0
+saddle-cloth	rank_low	34	0
+shove on	rank_low	34	0
+steam shovel	rank_low	34	0
+yokai	rank_low	34	0
+gin palace	rank_low	33	0
+motioning	rank_low	33	0
+olive willow	rank_low	33	0
+preschooler	rank_low	33	0
+reestablishment	rank_low	33	0
+side-lever	rank_low	33	0
+wig cap	rank_low	33	0
+Kaveri	rank_low	32	0
+Merz	rank_low	32	0
+Ragsdale	rank_low	32	0
+artistic gymnastics	rank_low	32	0
+genetically manipulated	rank_low	32	0
+hash pipe	rank_low	32	0
+Hermia	rank_low	31	0
+RSN	rank_low	31	0
+Schecter	rank_low	31	0
+brandy butter	rank_low	31	0
+bridge-burner	rank_low	31	0
+fam flight	rank_low	31	0
+flowering ash	rank_low	31	0
+intuition pump	rank_low	31	0
+reaver	rank_low	31	0
+soul fragment	rank_low	31	0
+what've	rank_low	31	0
+Hartog	rank_low	30	0
+Ludlum	rank_low	30	0
+Scandinavian Defence	rank_low	30	0
+Wanless	rank_low	30	0
+Warangal	rank_low	30	0
+coarse fish	rank_low	30	0
+lammy	rank_low	30	0
+Gillmor	rank_tail	28	0
+adiponectin	rank_tail	26	0
+declarations of love	rank_tail	26	0
+stone veneer	rank_tail	25	0
+CXR	rank_tail	24	0
+Griego	rank_tail	23	0
+Norah Head	rank_tail	20	0
+groundspeed	rank_tail	20	0
+lattice girder	rank_tail	19	0
+sweat scraper	rank_tail	19	0
+thish	rank_tail	18	0
+alternance	rank_tail	17	0
+Earnest	rank_tail	15	0
+sword swallower	rank_tail	7	0
+cladoxylopsid	rank_tail	2	0
+galoshed	rank_tail	2	0
+scelerate	rank_tail	2	0
+B.LL.	rank_tail	1	0
+Bebrycian	rank_tail	1	0
+Cagbayang	rank_tail	1	0
+Flener	rank_tail	1	0
+Klingerman	rank_tail	1	0
+Nemaska	rank_tail	1	0
+Ngulungbara	rank_tail	1	0
+Raffensperger	rank_tail	1	0
+aillt	rank_tail	1	0
+anilazine	rank_tail	1	0
+armyspeak	rank_tail	1	0
+bromopropylate	rank_tail	1	0
+bulljowler	rank_tail	1	0
+cefapirin	rank_tail	1	0
+coextrusion	rank_tail	1	0
+consciencewise	rank_tail	1	0
+cryofix	rank_tail	1	0
+cymometer	rank_tail	1	0
+endoaneurysmorrhaphy	rank_tail	1	0
+endoreduplicated	rank_tail	1	0
+ethnocidal	rank_tail	1	0
+fakement	rank_tail	1	0
+fictivity	rank_tail	1	0
+filensin	rank_tail	1	0
+gangliar	rank_tail	1	0
+grammatistic	rank_tail	1	0
+midgait	rank_tail	1	0
+mucoidal	rank_tail	1	0
+multipolygon	rank_tail	1	0
+noncorrelative	rank_tail	1	0
+nonfetal	rank_tail	1	0
+nonmaintenance	rank_tail	1	0
+oofta	rank_tail	1	0
+opacate	rank_tail	1	0
+overshort	rank_tail	1	0
+paramesonephric	rank_tail	1	0
+presecondary	rank_tail	1	0
+prodigence	rank_tail	1	0
+rapcore	rank_tail	1	0
+short-termness	rank_tail	1	0
+trichostrongylid	rank_tail	1	0
+unchristlike	rank_tail	1	0
+unobtrusiveness	rank_tail	1	0
+make of	phrase_sample	70	0
+every now and then	phrase_sample	65	0
+same here	phrase_sample	65	0
+house of God	phrase_sample	62	0
+down-line	phrase_sample	61	0
+drop-in	phrase_sample	60	0
+room service	phrase_sample	60	0
+every bit	phrase_sample	59	0
+sign on	phrase_sample	59	0
+up a close	phrase_sample	58	0
+e-market	phrase_sample	57	0
+out of character	phrase_sample	57	0
+single market	phrase_sample	57	0
+woman of few words	phrase_sample	57	0
+land run	phrase_sample	56	0
+ask box	phrase_sample	54	0
+great wall	phrase_sample	54	0
+pass the time	phrase_sample	54	0
+sit up with	phrase_sample	54	0
+walk-alone	phrase_sample	54	0
+Central and Western	phrase_sample	53	0
+contact card	phrase_sample	53	0
+social station	phrase_sample	53	0
+write once	phrase_sample	53	0
+European Russia	phrase_sample	52	0
+mid-April	phrase_sample	52	0
+press secretary	phrase_sample	52	0
+spring bed	phrase_sample	52	0
+sweet Jesus	phrase_sample	52	0
+blue moon	phrase_sample	51	0
+engine oil	phrase_sample	51	0
+police captain	phrase_sample	51	0
+give me strength	phrase_sample	50	0
+hard copy	phrase_sample	50	0
+take a rain check	phrase_sample	50	0
+Canada Dry	phrase_sample	49	0
+Local Arm	phrase_sample	49	0
+Sugar Island	phrase_sample	49	0
+breaking news	phrase_sample	49	0
+clothes make the man	phrase_sample	49	0
+glass arm	phrase_sample	49	0
+go up in smoke	phrase_sample	49	0
+mountain range	phrase_sample	49	0
+zone of fire	phrase_sample	49	0
+free leg	phrase_sample	48	0
+run-on sentence	phrase_sample	48	0
+soft thing	phrase_sample	48	0
+storm-proof	phrase_sample	48	0
+crisis response team	phrase_sample	47	0
+defence in depth	phrase_sample	47	0
+quarter-mile	phrase_sample	47	0
+secondary source	phrase_sample	47	0
+Chinese Empire	phrase_sample	46	0
+W-2 employee	phrase_sample	46	0
+Western pattern diet	phrase_sample	46	0
+aged care	phrase_sample	46	0
+cop-out	phrase_sample	46	0
+dead cake	phrase_sample	46	0
+golden shower queen	phrase_sample	46	0
+golf car	phrase_sample	46	0
+motor home	phrase_sample	46	0
+power cable	phrase_sample	46	0
+resistance band	phrase_sample	46	0
+shipping agent	phrase_sample	46	0
+bed bath	phrase_sample	45	0
+parking area	phrase_sample	45	0
+string together	phrase_sample	45	0
+window covering	phrase_sample	45	0
+keep one's end up	phrase_sample	44	0
+knock out of the box	phrase_sample	44	0
+mystery clock	phrase_sample	44	0
+trash man	phrase_sample	44	0
+until one's dying day	phrase_sample	44	0
+Louis sauce	phrase_sample	43	0
+Olympic athletes from Russia	phrase_sample	43	0
+bow-tied	phrase_sample	43	0
+exit ban	phrase_sample	43	0
+operator theory	phrase_sample	43	0
+put a brave face on	phrase_sample	43	0
+shore dinner	phrase_sample	43	0
+well-hung	phrase_sample	43	0
+War Democrat	phrase_sample	42	0
+counting house	phrase_sample	42	0
+ex-con	phrase_sample	42	0
+finger cherry	phrase_sample	42	0
+leaf-green	phrase_sample	42	0
+stick of furniture	phrase_sample	42	0
+beta ray	phrase_sample	41	0
+cloud rat	phrase_sample	41	0
+fish-eye lens	phrase_sample	41	0
+off the beaten path	phrase_sample	41	0
+pension book	phrase_sample	41	0
+Lakes Entrance	phrase_sample	40	0
+Orleans Parish	phrase_sample	40	0
+Rocky Hills	phrase_sample	40	0
+boundary stone	phrase_sample	40	0
+charity stamp	phrase_sample	40	0
+ham band	phrase_sample	40	0
+separation anxiety disorder	phrase_sample	40	0
+small-world phenomenon	phrase_sample	40	0
+carbon	labeled_sample	76	0
+seed	labeled_sample	73	0
+dairy	labeled_sample	68	0
+graphics	labeled_sample	67	0
+seating	labeled_sample	64	0
+shrink	labeled_sample	63	0
+bristol	labeled_sample	61	0
+Imperial	labeled_sample	59	0
+biscuit	labeled_sample	59	0
+who'd	labeled_sample	56	0
+mediate	labeled_sample	54	0
+smurf	labeled_sample	54	0
+cougar	labeled_sample	52	0
+veggie	labeled_sample	52	0
+heave	labeled_sample	51	0
+COC	labeled_sample	48	0
+galilee	labeled_sample	48	0
+songwriting	labeled_sample	48	0
+naga	labeled_sample	47	0
+penicillin	labeled_sample	47	0
+During	labeled_sample	46	0
+figuratively	labeled_sample	46	0
+rambo	labeled_sample	46	0
+MMO	labeled_sample	45	0
+Puck	labeled_sample	44	0
+DevOps	labeled_sample	43	0
+sss	labeled_sample	43	0
+untie	labeled_sample	42	0
+RAL	labeled_sample	41	0
+beautify	labeled_sample	41	0
+nasi	labeled_sample	41	0
+unabridged	labeled_sample	41	0
+Yannick	labeled_sample	40	0
+Bleeding Kansas	labeled_sample	39	0
+Outside	labeled_sample	39	0
+beg off	labeled_sample	39	0
+buck fever	labeled_sample	39	0
+bust a cap	labeled_sample	39	0
+bust around	labeled_sample	39	0
+equivalent variation	labeled_sample	39	0
+fortis	labeled_sample	39	0
+four-shooter	labeled_sample	39	0
+penny candy	labeled_sample	39	0
+river basin	labeled_sample	39	0
+working bee	labeled_sample	39	0
+zero matrix	labeled_sample	39	0
+GRAS	labeled_sample	38	0
+JAX	labeled_sample	38	0
+MTT	labeled_sample	38	0
+betting terminal	labeled_sample	38	0
+choke up	labeled_sample	38	0
+optical axis	labeled_sample	38	0
+roller organ	labeled_sample	38	0
+blue chip swap	labeled_sample	37	0
+fog bell	labeled_sample	37	0
+ground clearance	labeled_sample	37	0
+hemodialysis	labeled_sample	37	0
+indole	labeled_sample	37	0
+paste bomb	labeled_sample	37	0
+polite fiction	labeled_sample	37	0
+power trio	labeled_sample	37	0
+unto time	labeled_sample	37	0
+wheel-eyed	labeled_sample	37	0
+UAC	labeled_sample	36	0
+coupon code	labeled_sample	36	0
+go on one's merry way	labeled_sample	36	0
+jiao	labeled_sample	36	0
+midriff	labeled_sample	36	0
+pipette	labeled_sample	36	0
+produce broker	labeled_sample	36	0
+ERV	labeled_sample	35	0
+FSF	labeled_sample	35	0
+MTD	labeled_sample	35	0
+Vi and Bot	labeled_sample	35	0
+arch-murderer	labeled_sample	35	0
+curl up	labeled_sample	35	0
+herd instinct	labeled_sample	35	0
+octal	labeled_sample	35	0
+statistically significant	labeled_sample	35	0
+stf	labeled_sample	35	0
+well will	alias_sample	68	1
+designs	alias_sample	67	1
+threats	alias_sample	65	1
+free-will	alias_sample	62	1
+has more money than God	alias_sample	62	1
+making as if	alias_sample	61	1
+took it out in	alias_sample	61	1
+went in with	alias_sample	61	1
+going to war	alias_sample	60	1
+M way	alias_sample	59	1
+candles	alias_sample	59	1
+fuck-all	alias_sample	59	1
+half times	alias_sample	59	1
+eyebrows	alias_sample	58	1
+took form	alias_sample	58	1
+taken easy	alias_sample	57	1
+back-hands	alias_sample	56	1
+laps	alias_sample	56	1
+takes with	alias_sample	56	1
+reading across	alias_sample	55	1
+cover to cover	alias_sample	54	1
+getting changed	alias_sample	54	1
+leave a mark	alias_sample	54	1
+month hands	alias_sample	54	1
+own-goal	alias_sample	54	1
+attends	alias_sample	53	1
+eye-ball	alias_sample	53	1
+flavored	alias_sample	53	1
+kept women	alias_sample	53	1
+takes the red eye	alias_sample	53	1
+winning out	alias_sample	53	1
+capacities	alias_sample	52	1
+cash games	alias_sample	52	1
+has drink taken	alias_sample	52	1
+affirmed	alias_sample	51	1
+broken away	alias_sample	51	1
+co-benefits	alias_sample	51	1
+finding out	alias_sample	51	1
+funny cars	alias_sample	51	1
+putting it about	alias_sample	51	1
+runs a red light	alias_sample	51	1
+follows the money	alias_sample	50	1
+getting into trouble	alias_sample	50	1
+taking on strength	alias_sample	50	1
+tough calls	alias_sample	50	1
+cat-houses	alias_sample	49	1
+done ill	alias_sample	49	1
+gave someone their cards	alias_sample	49	1
+getting a fix	alias_sample	49	1
+grand strategy games	alias_sample	49	1
+off-guard	alias_sample	49	1
+putting on a bus	alias_sample	49	1
+royal houses	alias_sample	49	1
+spot-kick	alias_sample	49	1
+steps out of line	alias_sample	49	1
+bird-dog	alias_sample	48	1
+deal trees	alias_sample	48	1
+heart attacks	alias_sample	48	1
+leg-up	alias_sample	48	1
+reconciled	alias_sample	48	1
+the perfect is the enemy of the good	alias_sample	48	1
+branch lines	alias_sample	47	1
+cutting in line	alias_sample	47	1
+fields of study	alias_sample	47	1
+harder hit	alias_sample	47	1
+laughing-stock	alias_sample	47	1
+left aside	alias_sample	47	1
+motion and time study	alias_sample	47	1
+pack shots	alias_sample	47	1
+re-recording	alias_sample	47	1
+spoke-dogs	alias_sample	47	1
+chicken-wings	alias_sample	46	1
+family doctors	alias_sample	46	1
+football clubs	alias_sample	46	1
+m's	alias_sample	46	1
+out-of-box experiences	alias_sample	46	1
+saying the quiet part loud	alias_sample	46	1
+tips of the hat	alias_sample	46	1
+double-tracks	alias_sample	45	1
+frame challenges	alias_sample	45	1
+got glad in the same pants one got mad in	alias_sample	45	1
+gotten with	alias_sample	45	1
+healthcare claims	alias_sample	45	1
+high-water marks	alias_sample	45	1
+kill files	alias_sample	45	1
+pain killer	alias_sample	45	1
+penalty units	alias_sample	45	1
+pocket-book	alias_sample	45	1
+secondary structures	alias_sample	45	1
+talks fast and loose	alias_sample	45	1

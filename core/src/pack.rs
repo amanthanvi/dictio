@@ -8,15 +8,26 @@
 //! ranks      one byte per id: how common the word is, plus an alias bit
 //! blocks     index: a u64 file offset, then a u32 first id, per block (+1)
 //! data       zstd frames of consecutive records
+//! optional   app-only summaries and wildcard index (see pack/mobile.rs)
 //! ```
 //!
 //! Ids are assigned in key order. A prefix is therefore a contiguous id range,
 //! and alphabetical neighbours are neighbouring ids.
 
-use std::{fs::File, io, sync::Arc, sync::Mutex};
+use std::{
+    collections::{HashMap, VecDeque},
+    fs::File,
+    io,
+    ops::Range,
+    sync::{Arc, Mutex, OnceLock, atomic::AtomicU8},
+};
 
-use fst::{IntoStreamer, Map, Streamer};
+use fst::Map;
 use memmap2::{Mmap, MmapOptions};
+
+mod mobile;
+mod patterns;
+pub(crate) use patterns::CandidateGroups;
 
 pub const MAGIC: &[u8; 8] = b"DICTIO01";
 pub const HEADER_LEN: usize = 8 + 9 * 8;
@@ -24,6 +35,11 @@ pub const HEADER_LEN: usize = 8 + 9 * 8;
 pub const ALIAS: u8 = 0x80;
 
 const CACHED_BLOCKS: usize = 24;
+/// Decoded records kept for repeats: forms and neighbours as the reader types.
+/// Bounded by both count and bytes so long entries cannot grow the cache.
+const CACHED_RECORDS: usize = 2048;
+const CACHED_RECORD_BYTES: usize = 2 * 1024 * 1024;
+const CACHED_SUMMARY_BYTES: usize = 1024 * 1024;
 
 struct Header {
     meta: (usize, usize),
@@ -52,34 +68,105 @@ pub struct Pack {
     keys: Map<Region>,
     header: Header,
     cache: Mutex<Vec<(usize, Arc<Vec<u8>>)>>,
+    records: Mutex<RecordCache<Record>>,
+    summaries: Mutex<RecordCache<Arc<Summary>>>,
+    checked_summaries: OnceLock<bool>,
+    checked_patterns: OnceLock<bool>,
+    pub(crate) rank_maxima: OnceLock<Box<[AtomicU8]>>,
 }
 
 /// One headword: its exact spelling, a one-line summary, and its JSON.
+#[derive(Clone)]
 pub struct Record {
-    block: Arc<Vec<u8>>,
-    display: (usize, usize),
-    preview: (usize, usize),
-    json: (usize, usize),
+    bytes: Arc<[u8]>,
+    display_end: usize,
+    preview_end: usize,
+}
+
+/// Most results need only the first two fields. A few common words have
+/// hundreds of definitions. They should not evict hundreds of other hits.
+pub(crate) struct Summary {
+    text: Box<str>,
+    split: usize,
+    detail: OnceLock<Option<String>>,
+}
+
+impl Summary {
+    pub(crate) fn display(&self) -> &str {
+        &self.text[..self.split]
+    }
+    pub(crate) fn preview(&self) -> &str {
+        &self.text[self.split + 1..]
+    }
+
+    /// The first pronunciation, or the base word for a redirect. Avoid
+    /// parsing JSON for ordinary secondary results or retaining long text.
+    pub(crate) fn detail(&self, load: impl FnOnce() -> Option<String>) -> Option<String> {
+        if let Some(value) = self.detail.get() {
+            return value.clone();
+        }
+        let value = load();
+        if value.as_ref().is_none_or(|text| text.len() <= 128) {
+            let _ = self.detail.set(value.clone());
+        }
+        value
+    }
 }
 
 impl Record {
-    fn part(&self, (a, b): (usize, usize)) -> &str {
-        std::str::from_utf8(&self.block[a..b]).unwrap_or_default()
-    }
     pub fn display(&self) -> &str {
-        self.part(self.display)
+        std::str::from_utf8(&self.bytes[..self.display_end]).unwrap_or_default()
     }
-    /// Parts of speech and the first meaning, separated by a tab.
+    /// Leading part of speech or form relation and the first meaning, separated by a tab.
     pub fn preview(&self) -> &str {
-        self.part(self.preview)
+        std::str::from_utf8(&self.bytes[self.display_end + 1..self.preview_end]).unwrap_or_default()
     }
     pub fn json(&self) -> &str {
-        self.part(self.json)
+        std::str::from_utf8(&self.bytes[self.preview_end + 1..]).unwrap_or_default()
+    }
+}
+
+/// A page of suggestions can touch more blocks than the block cache holds.
+/// Copy only the requested records. FIFO keeps hits read-only and misses
+/// constant-time even after many unrelated searches.
+struct RecordCache<T> {
+    by_id: HashMap<u32, T>,
+    order: VecDeque<(u32, usize)>,
+    bytes: usize,
+    limit: usize,
+}
+
+impl<T: Clone> RecordCache<T> {
+    fn new(limit: usize) -> Self {
+        Self {
+            by_id: HashMap::new(),
+            order: VecDeque::new(),
+            bytes: 0,
+            limit,
+        }
+    }
+
+    fn insert(&mut self, id: u32, item: &T, size: usize) {
+        // Another lookup can finish decompressing the same record first.
+        if size > self.limit || self.by_id.contains_key(&id) {
+            return;
+        }
+        while self.order.len() >= CACHED_RECORDS || self.bytes + size > self.limit {
+            let (oldest, bytes) = self.order.pop_front().unwrap();
+            self.by_id.remove(&oldest);
+            self.bytes -= bytes;
+        }
+        self.by_id.insert(id, item.clone());
+        self.order.push_back((id, size));
+        self.bytes += size;
     }
 }
 
 fn corrupt(what: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, format!("dictionary file: {what}"))
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("dictionary file: {what}"),
+    )
 }
 
 impl Pack {
@@ -114,9 +201,23 @@ impl Pack {
         if header.ids == 0 || ends.iter().any(|e| e.is_none_or(|e| e > map.len())) {
             return Err(corrupt("truncated"));
         }
-        let region = Region { map: map.clone(), start: header.keys.0, end: header.keys.0 + header.keys.1 };
+        let region = Region {
+            map: map.clone(),
+            start: header.keys.0,
+            end: header.keys.0 + header.keys.1,
+        };
         let keys = Map::new(region).map_err(|_| corrupt("bad key index"))?;
-        Ok(Pack { map, keys, header, cache: Mutex::new(Vec::new()) })
+        Ok(Pack {
+            map,
+            keys,
+            header,
+            cache: Mutex::new(Vec::new()),
+            records: Mutex::new(RecordCache::new(CACHED_RECORD_BYTES)),
+            summaries: Mutex::new(RecordCache::new(CACHED_SUMMARY_BYTES)),
+            checked_summaries: OnceLock::new(),
+            checked_patterns: OnceLock::new(),
+            rank_maxima: OnceLock::new(),
+        })
     }
 
     pub fn meta(&self) -> &str {
@@ -150,19 +251,106 @@ impl Pack {
     }
 
     /// Ids of every headword whose key starts with `prefix`.
-    pub fn prefix(&self, prefix: &str) -> std::ops::Range<u32> {
-        let first = |bound: &[u8]| {
-            let mut stream = self.keys.range().ge(bound).into_stream();
-            stream.next().map_or(self.len(), |(_, v)| unpack(v).start)
+    pub fn prefix(&self, prefix: &str) -> Range<u32> {
+        self.prefix_and_ids(prefix).0
+    }
+
+    /// Keys and their ids are sorted together. A transition's output
+    /// starts its subtree. The next sibling, or the parent's upper bound
+    /// for a last child, starts the next one. This finds exact spellings
+    /// and both prefix bounds in one descent, without building a stream.
+    pub(crate) fn prefix_and_ids(&self, prefix: &str) -> (Range<u32>, Range<u32>) {
+        let fst = self.keys.as_fst();
+        let mut node = fst.root();
+        let mut value = 0;
+        let mut end = self.len();
+        for byte in prefix.bytes() {
+            let Some(i) = node.find_input(byte) else {
+                // Preserve the insertion point for a missing prefix.
+                if let Some(step) = node.transitions().find(|step| step.inp > byte) {
+                    end = unpack(value + step.out.value()).start;
+                }
+                return (end..end, 0..0);
+            };
+            if i + 1 < node.len() {
+                end = unpack(value + node.transition(i + 1).out.value()).start;
+            }
+            let step = node.transition(i);
+            value += step.out.value();
+            node = fst.node(step.addr);
+        }
+        let exact = if node.is_final() {
+            unpack(value + node.final_output().value())
+        } else {
+            0..0
         };
-        let start = first(prefix.as_bytes());
-        // Keys are UTF-8, which never contains 0xFF.
-        let mut past = prefix.as_bytes().to_vec();
-        past.push(0xFF);
-        start..first(&past)
+        (unpack(value).start..end, exact)
     }
 
     pub fn record(&self, id: u32) -> Option<Record> {
+        if let Some(record) = self
+            .records
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .by_id
+            .get(&id)
+            .cloned()
+        {
+            return Some(record);
+        }
+        let record = self.read_record(id, |bytes, display_end, preview_end| {
+            Some(Record {
+                bytes: bytes.into(),
+                display_end,
+                preview_end,
+            })
+        })?;
+        self.records
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id, &record, record.bytes.len());
+        Some(record)
+    }
+
+    pub(crate) fn summary(&self, id: u32) -> Option<Arc<Summary>> {
+        self.result_summary(id, false)
+    }
+
+    pub(crate) fn result_summary(&self, id: u32, bulk: bool) -> Option<Arc<Summary>> {
+        if let Some(hit) = self
+            .summaries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .by_id
+            .get(&id)
+            .cloned()
+        {
+            return Some(hit);
+        }
+        let indexed = if bulk { self.indexed_summary(id) } else { None };
+        let hit = indexed.or_else(|| {
+            self.read_record(id, |bytes, split, end| {
+                let text = std::str::from_utf8(&bytes[..end]).ok()?.into();
+                Some(Arc::new(Summary {
+                    text,
+                    split,
+                    detail: OnceLock::new(),
+                }))
+            })
+        })?;
+        // Account for the largest optional detail we allow above.
+        self.summaries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id, &hit, hit.text.len() + 128);
+        Some(hit)
+    }
+
+    pub(crate) fn read_record<T>(
+        &self,
+        id: u32,
+        read: impl FnOnce(&[u8], usize, usize) -> Option<T>,
+    ) -> Option<T> {
         if id >= self.len() {
             return None;
         }
@@ -182,30 +370,43 @@ impl Pack {
         let start = base + u32_at(&block, nth * 4) as usize;
         let end = base + u32_at(&block, nth * 4 + 4) as usize;
         let bytes = block.get(start..end)?;
-        let a = start + bytes.iter().position(|&b| b == 0)?;
-        let b = a + 1 + block[a + 1..end].iter().position(|&b| b == 0)?;
-        Some(Record { display: (start, a), preview: (a + 1, b), json: (b + 1, end), block })
+        let display_end = bytes.iter().position(|&b| b == 0)?;
+        let preview_end =
+            display_end + 1 + bytes[display_end + 1..].iter().position(|&b| b == 0)?;
+        read(bytes, display_end, preview_end)
+    }
+
+    fn cached(&self, n: usize) -> Option<Arc<Vec<u8>>> {
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let i = cache.iter().position(|(k, _)| *k == n)?;
+        let hit = cache.remove(i);
+        cache.push(hit.clone());
+        Some(hit.1)
     }
 
     fn block(&self, n: usize) -> Option<Arc<Vec<u8>>> {
-        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(i) = cache.iter().position(|(k, _)| *k == n) {
-            let hit = cache.remove(i);
-            cache.push(hit.clone());
-            return Some(hit.1);
+        if let Some(block) = self.cached(n) {
+            return Some(block);
         }
-        let at = |b: usize| self.header.data + u64_at(&self.map, self.header.index + b * 8) as usize;
+        // Unpacked without the lock, so that lookups do not wait for each other.
+        let at =
+            |b: usize| self.header.data + u64_at(&self.map, self.header.index + b * 8) as usize;
         let frame = self.map.get(at(n)..at(n + 1))?;
         let mut size = [0; 4];
         size.copy_from_slice(frame.get(..4)?);
-        let mut out = vec![0; u32::from_le_bytes(size) as usize];
-        let wrote = ruzstd::decoding::FrameDecoder::new().decode_all(&frame[4..], &mut out).ok()?;
-        out.truncate(wrote);
-        let block = Arc::new(out);
-        if cache.len() == CACHED_BLOCKS {
-            cache.remove(0);
+        let size = u32::from_le_bytes(size) as usize;
+        let out = zstd::bulk::decompress(&frame[4..], size).ok()?;
+        if out.len() != size {
+            return None;
         }
-        cache.push((n, block.clone()));
+        let block = Arc::new(out);
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.iter().all(|(k, _)| *k != n) {
+            if cache.len() == CACHED_BLOCKS {
+                cache.remove(0);
+            }
+            cache.push((n, block.clone()));
+        }
         Some(block)
     }
 }
@@ -213,6 +414,23 @@ impl Pack {
 pub fn unpack(value: u64) -> std::ops::Range<u32> {
     let first = (value >> 8) as u32;
     first..first + (value & 0xFF) as u32
+}
+
+#[test]
+fn record_cache_bounds_payload_and_handles_concurrent_inserts() {
+    let mut cache = RecordCache::new(CACHED_RECORD_BYTES);
+    for id in 0..=CACHED_RECORDS as u32 {
+        cache.insert(id, &id, 8);
+        cache.insert(id, &id, 8);
+    }
+    assert_eq!(cache.bytes, CACHED_RECORDS * 8);
+    assert_eq!(cache.order.len(), CACHED_RECORDS);
+    assert!(!cache.by_id.contains_key(&0));
+    cache.insert(0, &0, CACHED_RECORD_BYTES);
+    assert_eq!(cache.by_id.len(), 1);
+    cache.insert(1, &1, CACHED_RECORD_BYTES + 1);
+    assert_eq!(cache.bytes, CACHED_RECORD_BYTES);
+    assert!(cache.by_id.contains_key(&0));
 }
 
 fn u32_at(bytes: &[u8], at: usize) -> u32 {
@@ -271,9 +489,17 @@ pub mod write {
         let mut keys = fst::MapBuilder::memory();
         let mut i = 0;
         while i < items.len() {
-            let count = items[i..].iter().take_while(|x| x.key == items[i].key).count();
-            assert!(count < 256, "too many headwords share the key {:?}", items[i].key);
-            keys.insert(&items[i].key, (i as u64) << 8 | count as u64).expect("sorted keys");
+            let count = items[i..]
+                .iter()
+                .take_while(|x| x.key == items[i].key)
+                .count();
+            assert!(
+                count < 256,
+                "too many headwords share the key {:?}",
+                items[i].key
+            );
+            keys.insert(&items[i].key, (i as u64) << 8 | count as u64)
+                .expect("sorted keys");
             i += count;
         }
         let keys = keys.into_inner().expect("in-memory write");
@@ -286,8 +512,15 @@ pub mod write {
 
         let mut out = MAGIC.to_vec();
         for v in [
-            meta_at, meta.len(), keys_at, keys.len(), ranks_at, items.len(), index_at,
-            compressed.len(), data_at,
+            meta_at,
+            meta.len(),
+            keys_at,
+            keys.len(),
+            ranks_at,
+            items.len(),
+            index_at,
+            compressed.len(),
+            data_at,
         ] {
             out.extend((v as u64).to_le_bytes());
         }
