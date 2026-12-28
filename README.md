@@ -27,11 +27,21 @@ Open **Saved** and use its menu to import a UTF-8 word list or a Dictio CSV, or 
 
 ## Building
 
-You need Rust. The script downloads the [published dictionary](https://github.com/amanthanvi/dictio/releases/tag/data-2026-10-30.1) and verifies its SHA-256. To rebuild the dictionary from its sources, see [the build instructions](data/README.md).
+You need Rust with rustfmt and Clippy. The regular Rust checks use small test dictionaries and need no dictionary download.
+
+```sh
+cargo fmt --all -- --check
+cargo test --workspace --locked
+cargo test --locked -p dictio-core --example mobile_pack
+cargo clippy --workspace --all-targets --locked -- -D warnings
+```
+
+To compare trusted commits in separate directories, see [Checking Rust snapshots](docs/rust-checks.md).
+
+Fetch the dictionary before building either app. The script downloads the [published dictionary](https://github.com/amanthanvi/dictio/releases/tag/data-2026-10-30.1) and verifies its SHA-256. To rebuild the dictionary from its sources, see [the build instructions](data/README.md).
 
 ```sh
 scripts/fetch-pack.sh   # the dictionary, 96.4 MB
-cargo test
 ```
 
 **iOS.** Needs Xcode 26 or later and [XcodeGen](https://github.com/yonaskolb/XcodeGen).
