@@ -126,13 +126,13 @@ fn edit_all(
         .collect();
 
     // Inflections without a page of their own, such as `took off`.
-    let mut extra: Vec<(String, String, &str)> = pages
+    let mut extra: Vec<(String, &str, &str)> = pages
         .par_iter()
         .flat_map_iter(|p| p.iter())
         .flat_map_iter(|r| {
             edit::inflections(&r.word, &r.forms)
                 .into_iter()
-                .map(|(f, how)| (f, r.word.clone(), how))
+                .map(|(f, how)| (f, r.word.as_str(), how))
         })
         .filter(|(f, ..)| wanted(f) && !known(f) && !edit::periphrastic(f))
         .collect();
@@ -141,7 +141,7 @@ fn edit_all(
     entries.extend(extra.chunk_by(|a, b| a.0 == b.0).map(|same| {
         let see = same
             .iter()
-            .map(|(_, word, how)| (word.clone(), format!("{how} {word}")))
+            .map(|(_, word, how)| (word.to_string(), format!("{how} {word}")))
             .collect();
         (
             same[0].0.clone(),
@@ -239,12 +239,11 @@ fn build(sources: &Path, edition: &str, output: &str, level: i32) -> Result<(), 
         .collect();
     let capital = |i: &write::Item| i.display.chars().any(char::is_uppercase);
     items.par_sort_by(|a, b| {
-        let fuller = b.json.len().cmp(&a.json.len());
         a.key
             .cmp(&b.key)
-            .then(capital(a).cmp(&capital(b)))
-            .then(fuller)
-            .then(a.display.cmp(&b.display))
+            .then_with(|| capital(a).cmp(&capital(b)))
+            .then_with(|| b.json.len().cmp(&a.json.len()))
+            .then_with(|| a.display.cmp(&b.display))
     });
     lower_lesser_spellings(&mut items, &variants);
 
@@ -355,6 +354,9 @@ fn rank(word: &str, e: &Entry, frequency: &Frequency) -> u8 {
 /// their own, such as `cant` and `can't`, are left alone.
 fn lower_lesser_spellings(items: &mut [write::Item], variants: &HashMap<String, edit::Variant>) {
     for same in items.chunk_by_mut(|a, b| a.key == b.key) {
+        if same.len() == 1 {
+            continue;
+        }
         let mut groups: HashMap<String, Vec<usize>> = HashMap::new();
         for (n, i) in same.iter().enumerate() {
             groups.entry(i.display.to_lowercase()).or_default().push(n);
@@ -373,6 +375,26 @@ fn lower_lesser_spellings(items: &mut [write::Item], variants: &HashMap<String, 
             }
         }
     }
+}
+
+#[test]
+fn spelling_penalties_apply_only_to_case_variants() {
+    let item = |word: &str| write::Item {
+        key: key(word),
+        display: word.to_string(),
+        preview: String::new(),
+        json: "{}".to_string(),
+        rank: 60,
+    };
+    let mut items = [
+        item("can't"),
+        item("cant"),
+        item("polish"),
+        item("Polish"),
+        item("tea"),
+    ];
+    lower_lesser_spellings(&mut items, &HashMap::new());
+    assert_eq!(items.map(|i| i.rank), [60, 60, 60, 48, 60]);
 }
 
 /// The first meaning, as lists show it.

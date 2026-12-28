@@ -144,39 +144,52 @@ const CRUDE: &[&str] = &["vulgar", "slur", "offensive", "derogatory", "ethnic"];
 /// files most phrases that would be a surprise under "polish".
 pub fn crude(raws: &[Raw]) -> bool {
     let crude = |s: &RawSense| {
+        if s.tags.iter().any(|t| CRUDE.contains(&t.as_str())) {
+            return true;
+        }
+        if !s
+            .tags
+            .iter()
+            .any(|t| ["slang", "euphemistic", "idiomatic", "humorous"].contains(&t.as_str()))
+        {
+            return false;
+        }
         let gloss = s
             .glosses
             .last()
             .map(|g| g.to_lowercase())
             .unwrap_or_default();
-        s.tags.iter().any(|t| CRUDE.contains(&t.as_str()))
-            || ["masturbat", "sexual", "penis", "vagina", "ejaculat"]
-                .iter()
-                .any(|w| gloss.contains(w))
-                && s.tags.iter().any(|t| {
-                    ["slang", "euphemistic", "idiomatic", "humorous"].contains(&t.as_str())
-                })
+        ["masturbat", "sexual", "penis", "vagina", "ejaculat"]
+            .iter()
+            .any(|w| gloss.contains(w))
     };
-    let senses: Vec<bool> = raws.iter().flat_map(|r| &r.senses).map(crude).collect();
-    // One slang use of "AIDS" does not make it a crude word.
-    let count = senses.iter().filter(|c| **c).count() * 2;
-    count > senses.len() || count == senses.len() && senses.first() == Some(&true)
+    // The first sense breaks a tie. One slang use of "AIDS" does not make it a crude word.
+    let mut senses = raws.iter().flat_map(|r| &r.senses).map(crude);
+    let Some(first) = senses.next() else {
+        return false;
+    };
+    let mut balance: isize = if first { 1 } else { -1 };
+    for flagged in senses {
+        balance += if flagged { 1 } else { -1 };
+    }
+    balance > 0 || balance == 0 && first
 }
 
-/// What the rules need to know about the rest of the dictionary.
+/// Dictionary lookups for the current page and related words.
 pub struct Context<'a> {
     /// Whether a spelling has a page of its own.
     pub known: &'a (dyn Fn(&str) -> bool + Sync),
     /// How common a word is: 3 is once per million words, 6 once per thousand.
     pub zipf: &'a (dyn Fn(&str) -> f32 + Sync),
-    /// Whether a word is mostly crude or offensive.
+    /// Whether a word is mostly crude or offensive. For the current
+    /// headword this must be the result of calling [`crude`] on its whole page.
     pub crude: &'a (dyn Fn(&str) -> bool + Sync),
 }
 
 /// Builds an entry from all records that share a spelling.
 pub fn entry(word: &str, raws: &[Raw], context: &Context) -> Entry {
     let mut out = Entry {
-        crude: crude(raws),
+        crude: (context.crude)(word),
         ..Entry::default()
     };
     let mut current: Option<String> = None;
@@ -1711,7 +1724,13 @@ mod tests {
         let context = Context {
             known: &|w| find(w).is_some(),
             zipf: &|w| find(w).unwrap_or(0.0),
-            crude: &|w| w.starts_with("rude"),
+            crude: &|w| {
+                if w == word {
+                    crude(&raws)
+                } else {
+                    w.starts_with("rude")
+                }
+            },
         };
         entry(word, &raws, &context)
     }
@@ -1932,7 +1951,26 @@ mod tests {
     }
 
     #[test]
+    fn classification_uses_the_final_gloss_for_each_conditional_tag() {
+        for tag in ["slang", "euphemistic", "idiomatic", "humorous"] {
+            let flagged = |first: &str, last: &str| {
+                let raw: Raw = serde_json::from_value(serde_json::json!({
+                    "word": "x", "senses": [{"tags": [tag], "glosses": [first, last]}]
+                }))
+                .unwrap();
+                crude(&[raw])
+            };
+            assert!(flagged("Ordinary.", "SeXuaL."), "{tag}");
+            assert!(!flagged("Sexual.", "Ordinary."), "{tag}");
+        }
+    }
+
+    #[test]
     fn mostly_crude_words_are_marked() {
+        assert!(!crude(&[]));
+        assert!(!edit("x", &[("noun", &[], "Sexual.")], &[]).crude);
+        assert!(edit("x", &[("noun", &["slang"], "Sexual.")], &[]).crude);
+        assert!(!edit("x", &[("noun", &["slang"], "An expression.")], &[]).crude);
         assert!(
             !edit(
                 "AIDS",
