@@ -19,7 +19,7 @@ use std::{
     collections::{HashMap, HashSet},
     error::Error,
     fs::File,
-    io::Write,
+    io::{self, BufRead, BufReader, BufWriter, Seek, Write},
     path::Path,
     process::Command,
     time::Instant,
@@ -69,20 +69,94 @@ fn read_raws(path: &Path) -> Result<Vec<Raw>, Failure> {
 }
 
 fn distill(dump: &Path, out: &Path) -> Result<(), Failure> {
-    let lines: Vec<Vec<u8>> = read_raws(dump)?
-        .into_par_iter()
-        .map(|raw| {
-            let mut line = serde_json::to_vec(&raw.distill())?;
-            line.push(b'\n');
-            Ok(line)
-        })
-        .collect::<Result<_, serde_json::Error>>()?;
-    let mut file = std::io::BufWriter::with_capacity(1 << 20, File::create(out)?);
-    for line in &lines {
-        file.write_all(line)?;
+    let mut input = BufReader::new(File::open(dump)?);
+    // A bad record near the end must not replace a good edition with a prefix.
+    // A caller may have a writable output directory but no usable system
+    // temp directory. Both locations support anonymous staging.
+    let staged = tempfile::tempfile().or_else(|_| {
+        let dir = out
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        tempfile::tempfile_in(dir)
+    })?;
+    let mut file = BufWriter::with_capacity(1 << 20, staged);
+    let mut batch = Vec::new();
+    while !input.fill_buf()?.is_empty() {
+        // Finish the last record even when it crosses the batch boundary.
+        batch.clear();
+        while batch.len() < 4 << 20 && input.read_until(b'\n', &mut batch)? != 0 {}
+        let lines: Vec<Vec<u8>> = batch
+            .par_split(|&b| b == b'\n')
+            .filter(|line| !line.is_empty())
+            .map(|line| serde_json::to_vec(&serde_json::from_slice::<Raw>(line)?.distill()))
+            .collect::<Result<_, _>>()?;
+        for line in lines {
+            file.write_all(&line)?;
+            file.write_all(b"\n")?;
+        }
     }
-    file.flush()?;
+    drop(input);
+    drop(batch);
+    let mut staged = file.into_inner()?;
+    staged.rewind()?;
+    // Open the destination only after parsing and staging succeed. As before,
+    // write through links and keep an existing file's permissions and identity.
+    // An error during this final copy can still leave a partial destination.
+    io::copy(&mut staged, &mut File::create(out)?)?;
     Ok(())
+}
+
+#[test]
+fn distill_preserves_order_and_rejects_an_incomplete_replacement() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("dump");
+    let output = dir.path().join("words");
+    // The first batch ends after the oversized record. Both batches contain
+    // distinct records so reversing either batch or the full output is visible.
+    let first = "{\"word\":\"café\"}\r\n";
+    let large = format!(
+        "{{\"word\":\"tea\",\"ignored\":\"{}\"}}\n",
+        "x".repeat(4 << 20)
+    );
+    let last = "\n{\"word\":\"cocoa\"}\r\n{\"word\":\"water\"}";
+    std::fs::write(&input, format!("{first}{large}{last}")).unwrap();
+    distill(&input, &output).unwrap();
+    let expected =
+        "{\"word\":\"café\"}\n{\"word\":\"tea\"}\n{\"word\":\"cocoa\"}\n{\"word\":\"water\"}\n";
+    assert_eq!(std::fs::read_to_string(&output).unwrap(), expected);
+
+    std::fs::write(&input, format!("{first}{large}invalid")).unwrap();
+    assert!(distill(&input, &output).is_err());
+    assert_eq!(std::fs::read_to_string(&output).unwrap(), expected);
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn distill_updates_the_link_target_without_replacing_it() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("dump");
+    let target = dir.path().join("words");
+    let alias = dir.path().join("alias");
+    let link = dir.path().join("link");
+    std::fs::write(&input, r#"{"word":"rain"}"#).unwrap();
+    std::fs::write(&target, "previous").unwrap();
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o640)).unwrap();
+    std::fs::hard_link(&target, &alias).unwrap();
+    symlink("words", &link).unwrap();
+
+    distill(&input, &link).unwrap();
+    assert!(link.is_symlink());
+    assert_eq!(
+        std::fs::read_to_string(&alias).unwrap(),
+        "{\"word\":\"rain\"}\n"
+    );
+    assert_eq!(
+        target.metadata().unwrap().permissions().mode() & 0o777,
+        0o640
+    );
 }
 
 /// Every headword with its finished entry. `only` limits the work to a few.
