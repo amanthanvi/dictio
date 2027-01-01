@@ -6,7 +6,7 @@ Dictio is an English dictionary and thesaurus for iPhone, iPad and Android. The 
 
 - The app opens with the cursor in the search field.
 - Results update with each letter. The word as typed comes first, then words that start with it, most common first. Each result shows its meaning. On a phone the first match shows its opening meaning in full. In a wide window the list stays compact and the first match appears alongside it until the reader chooses an entry.
-- Capitals, accents, apostrophes and hyphens do not matter for finding a word. They decide the order when several words differ only by them, as *polish* and *Polish* do.
+- Capitals, accents, apostrophes and hyphens do not matter for finding a word. They decide the order when several words differ only by them, as *polish* and *Polish* do. A spelling that opens on its own meaning is listed too, so *resume* also offers *résumé*.
 - The first match includes a pronunciation when the meanings share one. Its highlighter saves or removes the word without leaving search.
 - Pressing Search opens the best match for the current query once. Editing or clearing the query, leaving search or choosing a result cancels a pending submission.
 - Each preview labels its opening meaning. For a clear inflection, the relationship appears above the base meaning. Ambiguous forms can list alternatives.
@@ -32,6 +32,7 @@ Dictio is an English dictionary and thesaurus for iPhone, iPad and Android. The 
 ## Saved and recent words
 
 - Saving a word highlights it wherever it appears.
+- When a spelling points to one specific meaning, Saved and Recent keep that spelling. Reopening *résumé* returns to the employment noun. *Resume* still opens on the verb. The two are saved separately. The heading of a page opened as *résumé* shows whether *résumé* is saved, even though it reads *resume*. Ordinary forms such as *went* keep the base word *go* when saved or recorded from the full entry.
 - Recent shows the last 200 entries opened. Clear appears beside the list when it has words and asks for confirmation. It preserves Saved and the history preference. About Dictio → Privacy & history lets the reader pause recording without erasing past visits. Typed text, automatic wide-screen previews and inline definitions stay out of Recent.
 - From Saved, import a UTF-8 text file with one word or phrase per line, or a Dictio CSV. Imports append unseen words, keep case distinctions and retain entries unavailable in the current edition. The report counts additions, duplicates and unavailable words. A single import accepts up to 50,000 entries, 512 UTF-16 units per word and 16 MiB.
 - Export includes the word, part of speech or relationship, opening meaning and source. Removing from Saved offers Undo. A failed write must be reported, and unreadable data must be preserved.

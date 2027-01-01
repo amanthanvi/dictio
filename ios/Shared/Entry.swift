@@ -31,6 +31,12 @@ struct Page: Decodable, Sendable {
     var lookalikes: [String]
     var before: [String]
     var after: [String]
+
+    /// The spelling to save and remember. A form that stands for one meaning
+    /// keeps its own, so "résumé" reopens at the noun. "went" is kept as "go".
+    var libraryWord: String {
+        if let via, via.focused == true { via.word } else { word }
+    }
 }
 
 struct Via: Decodable {
@@ -38,6 +44,8 @@ struct Via: Decodable {
     var see: [BaseWord]
     /// The form also has meanings of its own, though not everyday ones.
     var own: Bool
+    /// The page opens at the one meaning this form stands for. Left out otherwise.
+    var focused: Bool?
 }
 
 /// A base word and the relation to it: "go", "simple past of go".

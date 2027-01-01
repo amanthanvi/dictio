@@ -15,7 +15,7 @@ struct EntryScreen: View {
     var body: some View {
         if let plan = route.plan {
             let page = plan.page
-            let saved = library.isSaved(page.word)
+            let saved = library.isSaved(page.libraryWord)
             let canSpeak = SelectedSpeech.canSpeak(page)
             EntryView(plan: plan, newSearch: newSearch, headingVisibility: { showTitle = !$0 }) { open(Route(word: $0, stay: $1)) }
                 // Keep the native Back label stable when another entry covers this one.
@@ -44,7 +44,7 @@ struct EntryScreen: View {
                     if newSearch == nil {
                         ToolbarSpacer(.fixed, placement: .topBarTrailing)
                         ToolbarItem(placement: .topBarTrailing) {
-                            EntrySaveButton(word: page.word)
+                            EntrySaveButton(page: page)
                         }
                     }
                 }

@@ -12,6 +12,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -27,6 +28,106 @@ class LibraryStorageTests {
     private fun tempFolder(prefix: String = "lib-storage"): File =
         File(context.cacheDir, "$prefix-${UUID.randomUUID()}").apply { mkdirs() }
 
+    @Test fun closingADeferredVisitWaitsOnlyForRecentEvenWhenPaused() {
+        for (paused in listOf(false, true)) {
+            val folder = tempFolder()
+            val disk = FileLibraryStore(folder)
+            val initial = RecentSnapshot(listOf("prior"), paused)
+            disk.writeRecent(initial)
+            val savedStarted = CountDownLatch(1)
+            val releaseSaved = CountDownLatch(1)
+            val releaseRecent = CountDownLatch(1)
+            val writing = CountDownLatch(1)
+            val releaseWrite = CountDownLatch(1)
+            val writes = AtomicInteger()
+            val library = Library(object : LibraryStore by disk {
+                override fun loadSaved(): StoreLoadResult<List<String>> {
+                    savedStarted.countDown()
+                    check(releaseSaved.await(10, TimeUnit.SECONDS))
+                    return disk.loadSaved()
+                }
+
+                override fun loadRecent(): StoreLoadResult<RecentSnapshot> {
+                    check(releaseRecent.await(10, TimeUnit.SECONDS))
+                    return disk.loadRecent()
+                }
+
+                override fun writeRecent(snapshot: RecentSnapshot) {
+                    writes.incrementAndGet()
+                    writing.countDown()
+                    check(releaseWrite.await(10, TimeUnit.SECONDS))
+                    disk.writeRecent(snapshot)
+                }
+            }, loadInBackground = true)
+            try {
+                assertTrue(savedStarted.await(5, TimeUnit.SECONDS))
+                library.record("visit")
+                val close = CompletableFuture.runAsync { library.finishChanges() }
+                releaseRecent.countDown()
+                if (!paused) {
+                    assertTrue(writing.await(5, TimeUnit.SECONDS))
+                    assertFalse(close.isDone)
+                }
+                releaseWrite.countDown()
+                close.get(5, TimeUnit.SECONDS)
+                assertFalse(library.ready)
+                assertTrue(library.recent.isEmpty())
+                assertFalse(library.recordsRecent)
+                val expected = if (paused) initial else RecentSnapshot(listOf("visit", "prior"))
+                assertEquals(if (paused) 0 else 1, writes.get())
+                assertEquals(expected, (disk.loadRecent() as StoreLoadResult.Loaded).value)
+                releaseSaved.countDown()
+                Library.flushPendingWrites()
+                assertTrue(library.ready)
+                assertEquals(expected.words, library.recent)
+                assertEquals(!paused, library.recordsRecent)
+            } finally {
+                releaseWrite.countDown()
+                releaseRecent.countDown()
+                releaseSaved.countDown()
+                Library.flushPendingWrites()
+                folder.deleteRecursively()
+            }
+        }
+    }
+
+    @Test fun pauseAndClearPersistWhileAnImportIsWritingSaved() {
+        val folder = tempFolder()
+        val disk = FileLibraryStore(folder)
+        disk.writeRecent(RecentSnapshot(listOf("private")))
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val library = Library(object : LibraryStore by disk {
+            override fun writeSaved(words: List<String>) {
+                started.countDown()
+                check(release.await(10, TimeUnit.SECONDS))
+                disk.writeSaved(words)
+            }
+        })
+        val importing = CompletableFuture.supplyAsync { library.importSavedDurable(listOf("saved")) }
+        try {
+            assertTrue(started.await(5, TimeUnit.SECONDS))
+            library.keepRecent(false)
+            library.record("ignored")
+            CompletableFuture.runAsync { library.finishChanges() }.get(5, TimeUnit.SECONDS)
+            assertEquals(RecentSnapshot(listOf("private"), paused = true), (disk.loadRecent() as StoreLoadResult.Loaded).value)
+            library.clearRecent()
+            CompletableFuture.runAsync { library.finishChanges() }.get(5, TimeUnit.SECONDS)
+            assertEquals(RecentSnapshot(paused = true), (disk.loadRecent() as StoreLoadResult.Loaded).value)
+            assertFalse(importing.isDone)
+            release.countDown()
+            assertTrue(importing.get(5, TimeUnit.SECONDS) is SavedImportResult.Imported)
+            val reopened = Library(disk)
+            assertEquals(listOf("saved"), reopened.saved)
+            assertTrue(reopened.recent.isEmpty())
+            assertFalse(reopened.recordsRecent)
+        } finally {
+            release.countDown()
+            Library.flushPendingWrites()
+            folder.deleteRecursively()
+        }
+    }
+
     @Test
     fun backgroundReadOrdersEarlyEditsAfterTheActualPrivacyPreference() {
         val folder = tempFolder()
@@ -41,6 +142,11 @@ class LibraryStorageTests {
                     entered.countDown()
                     check(release.await(10, TimeUnit.SECONDS))
                     return disk.loadSaved()
+                }
+
+                override fun loadRecent(): StoreLoadResult<RecentSnapshot> {
+                    check(release.await(10, TimeUnit.SECONDS))
+                    return disk.loadRecent()
                 }
             }
             val library = Library(store, loadInBackground = true)
@@ -75,12 +181,13 @@ class LibraryStorageTests {
     }
 
     @Test fun clearAndPauseAreAppliedBeforePublishingReady() {
-        val disk = FileLibraryStore(tempFolder())
+        val folder = tempFolder()
+        val disk = FileLibraryStore(folder)
         disk.writeRecent(RecentSnapshot(listOf("private")))
         val gate = CountDownLatch(1)
         val library = Library(object : LibraryStore by disk {
             override fun loadRecent(): StoreLoadResult<RecentSnapshot> {
-                check(gate.await(5, TimeUnit.SECONDS))
+                check(gate.await(10, TimeUnit.SECONDS))
                 return disk.loadRecent()
             }
         }, loadInBackground = true)
@@ -89,12 +196,22 @@ class LibraryStorageTests {
             if (library.ready && (library.recordsRecent || library.recent.isNotEmpty())) flashed.set(true)
         }
         try {
+            // Saved can finish in the opposite order without exposing a partial library.
+            library.setSaved("first", true)
+            val importing = CompletableFuture.supplyAsync { library.importSavedDurable(listOf("second")) }
+            assertTrue(importing.get(5, TimeUnit.SECONDS) is SavedImportResult.Imported)
+            assertEquals(listOf("first", "second"), (disk.loadSaved() as StoreLoadResult.Loaded).value)
+            assertFalse(library.ready)
+            assertTrue(library.saved.isEmpty())
+            assertFalse(library.isSaved("first"))
             library.clearRecent()
             library.keepRecent(false)
             library.record("ignored")
             gate.countDown()
             library.finishChanges()
             assertTrue(library.ready)
+            assertEquals(listOf("first", "second"), library.saved)
+            assertTrue(library.isSaved("first"))
             assertFalse(flashed.get())
             val reopened = Library(disk)
             assertTrue(reopened.recent.isEmpty())
@@ -102,6 +219,8 @@ class LibraryStorageTests {
         } finally {
             gate.countDown()
             observer.dispose()
+            Library.flushPendingWrites()
+            folder.deleteRecursively()
         }
     }
 
@@ -163,7 +282,7 @@ class LibraryStorageTests {
 
     @Test fun failedWaiterFollowsOnlyEditsThatCarryItsSnapshot() {
         for (rolledBack in listOf(true, false)) {
-            val stream = LibraryWriteQueue.Stream()
+            val stream = LibraryWriteQueue.saved.Stream()
             val waiter = CompletableFuture<Boolean>()
             stream.enqueue(1L, { throw IOException("first") }, {}, {
                 stream.enqueue(2L, {}, {}, { false })
@@ -176,7 +295,7 @@ class LibraryStorageTests {
 
     @Test fun callbackFailuresKeepTheWorkerAliveAndReportTheActualWriteResult() {
         val issues = AtomicInteger()
-        val stream = LibraryWriteQueue.Stream { issues.incrementAndGet() }
+        val stream = LibraryWriteQueue.saved.Stream { issues.incrementAndGet() }
         val failed = CompletableFuture<Boolean>()
         val committed = CompletableFuture<Boolean>()
         val next = CompletableFuture<Boolean>()
@@ -193,6 +312,159 @@ class LibraryStorageTests {
         assertEquals(2, issues.get())
         stream.enqueue(3L, { check(worker === Thread.currentThread()) }, {}, { true }, next)
         assertTrue(next.get(5, TimeUnit.SECONDS))
+    }
+
+    @Test fun undoKeepsTheLastWordBetweenNewSavesAndImportsAfterReopen() {
+        val folder = tempFolder()
+        try {
+            val library = Library(folder)
+            library.setSaved("original", true)
+            library.finishChanges()
+            val removal = checkNotNull(library.removeSaved("original"))
+            assertTrue(library.importSavedDurable(listOf("imported")) is SavedImportResult.Imported)
+            library.setSaved("newest", true)
+            removal.undo()
+            library.finishChanges()
+            val expected = listOf("newest", "original", "imported")
+            assertEquals(expected, library.saved)
+            assertEquals(expected, Library(folder).saved)
+        } finally {
+            Library.flushPendingWrites()
+            folder.deleteRecursively()
+        }
+    }
+
+    @Test fun undoDoesNotFollowARemovedNeighborToItsNewImportPosition() {
+        val folder = tempFolder()
+        try {
+            val library = Library(folder)
+            library.importSavedDurable(listOf("a", "b", "c"))
+            val removal = checkNotNull(library.removeSaved("b"))
+            library.setSaved("a", false)
+            assertTrue(library.importSavedDurable(listOf("a")) is SavedImportResult.Imported)
+            removal.undo()
+            library.finishChanges()
+            val expected = listOf("b", "c", "a")
+            assertEquals(expected, library.saved)
+            assertEquals(expected, Library(folder).saved)
+        } finally {
+            Library.flushPendingWrites()
+            folder.deleteRecursively()
+        }
+    }
+
+    @Test fun oldUndoCannotRestoreAWordRemovedAgainAfterSavingOrImportingIt() {
+        for (importAgain in listOf(false, true)) {
+            val folder = tempFolder()
+            try {
+                val library = Library(folder)
+                library.importSavedDurable(listOf("a", "b", "c"))
+                val older = checkNotNull(library.removeSaved("b"))
+                if (importAgain) {
+                    library.importSavedDurable(listOf("b"))
+                } else {
+                    library.setSaved("b", true)
+                }
+                val readded = library.saved
+                val newer = checkNotNull(library.removeSaved("b"))
+                older.undo()
+                assertEquals(listOf("a", "c"), library.saved)
+                newer.undo()
+                library.finishChanges()
+                assertEquals(readded, library.saved)
+                assertEquals(readded, Library(folder).saved)
+            } finally {
+                Library.flushPendingWrites()
+                folder.deleteRecursively()
+            }
+        }
+    }
+
+    @Test fun failedReSaveRestoresTheUndoThatBelongsToTheDurableRemoval() {
+        val folder = tempFolder()
+        try {
+            val fail = AtomicBoolean(false)
+            val library = Library(FaultyStore(FileLibraryStore(folder), fail::get) { false })
+            val original = listOf("a", "b", "c")
+            library.importSavedDurable(original)
+            val removal = checkNotNull(library.removeSaved("b"))
+            library.finishChanges()
+            fail.set(true)
+            library.setSaved("b", true)
+            library.finishChanges()
+            assertEquals(listOf("a", "c"), library.saved)
+            fail.set(false)
+            removal.undo()
+            library.finishChanges()
+            assertEquals(original, Library(folder).saved)
+        } finally {
+            Library.flushPendingWrites()
+            folder.deleteRecursively()
+        }
+    }
+
+    @Test fun rollbackRestoresAdjacentUndoPositionsWithTheDurableList() {
+        val folder = tempFolder()
+        try {
+            val fail = AtomicBoolean(false)
+            val library = Library(FaultyStore(FileLibraryStore(folder), fail::get) { false })
+            val original = listOf("a", "b", "c", "d")
+            library.importSavedDurable(original)
+            val first = checkNotNull(library.removeSaved("b"))
+            val second = checkNotNull(library.removeSaved("c"))
+            library.finishChanges()
+            fail.set(true)
+            library.setSaved("failed", true)
+            library.finishChanges()
+            assertEquals(listOf("a", "d"), library.saved)
+            assertEquals(Library.ISSUE_SAVED_WRITE_FAILED, library.storageIssue)
+            fail.set(false)
+            second.undo()
+            first.undo()
+            library.finishChanges()
+            assertEquals(original, library.saved)
+            assertEquals(original, Library(folder).saved)
+        } finally {
+            Library.flushPendingWrites()
+            folder.deleteRecursively()
+        }
+    }
+
+    @Test fun undoUsesSavedNeighborsAcrossPrependsAndImportsAndIgnoresReaddedWords() {
+        val folder = tempFolder()
+        try {
+            val library = Library(folder)
+            val original = listOf("a", "b", "c")
+            library.importSavedDurable(original)
+            val before = library.saved
+            val middle = checkNotNull(library.removeSaved("b"))
+            assertEquals("b", middle.word)
+            assertFalse(library.isSaved("b"))
+            assertNull(library.removeSaved("b"))
+            library.setSaved("new", true)
+            library.importSavedDurable(listOf("last"))
+            middle.undo()
+            assertTrue(library.isSaved("b"))
+            assertEquals(listOf("new", "a", "b", "c", "last"), library.saved)
+            assertEquals(original, before)
+
+            val tail = checkNotNull(library.removeSaved("last"))
+            library.importSavedDurable(listOf("appended"))
+            library.setSaved("newer", true)
+            tail.undo()
+            assertEquals(listOf("newer", "new", "a", "b", "c", "last", "appended"), library.saved)
+
+            val removed = checkNotNull(library.removeSaved("b"))
+            library.setSaved("b", true)
+            removed.undo()
+            library.finishChanges()
+            val expected = listOf("b", "newer", "new", "a", "c", "last", "appended")
+            assertEquals(expected, library.saved)
+            assertEquals(expected, Library(folder).saved)
+        } finally {
+            Library.flushPendingWrites()
+            folder.deleteRecursively()
+        }
     }
 
     @Test fun savedCollectionsPreserveMembershipAndOrderAcrossReopen() {
@@ -439,6 +711,43 @@ class LibraryStorageTests {
     }
 
     @Test
+    fun repeatedRecoveriesKeepEachDamagedPrimaryByteForByte() {
+        for (saved in listOf(true, false)) {
+            val folder = tempFolder("repeat-recovery")
+            try {
+                val disk = FileLibraryStore(folder)
+                val words = listOf("kept")
+                if (saved) disk.writeSaved(words) else disk.writeRecent(RecentSnapshot(words, paused = true))
+                val name = if (saved) "saved.json" else "recent.json"
+                val primary = File(folder, name)
+                val good = File(folder, "$name.good").readBytes()
+                val first = byteArrayOf(0, -1, 1, 2)
+                val second = byteArrayOf(-128, 0, 3)
+                val original = File(folder, "$name.corrupt")
+                for (bytes in listOf(first, second)) {
+                    primary.writeBytes(bytes)
+                    val recovered = Library(folder)
+                    val warning = if (saved) Library.ISSUE_SAVED_RECOVERED_CORRUPT else Library.ISSUE_RECENT_RECOVERED_CORRUPT
+                    assertEquals(warning, recovered.storageIssue)
+                    assertArrayEquals(good, primary.readBytes())
+                    assertArrayEquals(good, File(folder, "$name.good").readBytes())
+                    assertArrayEquals(first, original.readBytes())
+                }
+                val reopened = Library(folder)
+                assertNull(reopened.storageIssue)
+                assertEquals(words, if (saved) reopened.saved else reopened.recent)
+                if (!saved) assertFalse(reopened.recordsRecent)
+                val other = folder.listFiles().orEmpty().single { it.name.startsWith("$name.corrupt.") }
+                assertArrayEquals(first, original.readBytes())
+                assertArrayEquals(second, other.readBytes())
+            } finally {
+                Library.flushPendingWrites()
+                folder.deleteRecursively()
+            }
+        }
+    }
+
+    @Test
     fun interruptedTempFilesAndLegacyAtomicBakRecoverCleanly() {
         val folder = tempFolder("interrupted-bak")
         // Simulate an interrupted legacy AtomicFile write: primary missing, .bak holds good data, .tmp/.new partial.
@@ -455,6 +764,196 @@ class LibraryStorageTests {
         val reopened = Library(folder)
         assertEquals(listOf("Polish", "run"), reopened.saved)
         assertNull(reopened.storageIssue)
+    }
+
+    @Test
+    fun unrelatedVisitCannotDismissARolledBackRecentEditEvenBehindSaved() {
+        val before = RecentSnapshot(listOf("prior", "older"))
+        val visited = RecentSnapshot(listOf("visit", "prior", "older"))
+        fun checkRetry(expected: RecentSnapshot, edit: Library.() -> Unit) {
+            for (covered in listOf(false, true)) {
+                val folder = tempFolder("recent-retry")
+                try {
+                    val disk = FileLibraryStore(folder)
+                    disk.writeRecent(before)
+                    val fail = AtomicBoolean(true)
+                    val library = Library(FaultyStore(disk, fail::get, fail::get))
+                    library.edit()
+                    library.finishChanges()
+                    assertTrue(library.recordsRecent)
+                    assertEquals(before.words, library.recent)
+                    assertEquals(before, (disk.loadRecent() as StoreLoadResult.Loaded).value)
+                    assertEquals(Library.ISSUE_RECENT_WRITE_FAILED, library.storageIssue)
+                    if (covered) {
+                        library.setSaved("saved", true)
+                        library.finishChanges()
+                        assertEquals(Library.ISSUE_SAVED_WRITE_FAILED, library.storageIssue)
+                    }
+
+                    fail.set(false)
+                    library.record("visit")
+                    library.finishChanges()
+                    assertEquals(visited, (disk.loadRecent() as StoreLoadResult.Loaded).value)
+                    if (covered) {
+                        assertEquals(Library.ISSUE_SAVED_WRITE_FAILED, library.storageIssue)
+                        library.setSaved("saved", true)
+                        library.finishChanges()
+                    }
+                    assertEquals(Library.ISSUE_RECENT_WRITE_FAILED, library.storageIssue)
+                    library.edit()
+                    library.finishChanges()
+                    assertEquals(expected, (disk.loadRecent() as StoreLoadResult.Loaded).value)
+                    assertNull(library.storageIssue)
+                } finally {
+                    Library.flushPendingWrites()
+                    folder.deleteRecursively()
+                }
+            }
+        }
+        checkRetry(visited.copy(paused = true)) { keepRecent(false) }
+        checkRetry(RecentSnapshot()) { clearRecent() }
+        checkRetry(RecentSnapshot(listOf("visit", "older"))) { removeRecent("prior") }
+    }
+
+    @Test
+    fun dismissTargetsOnlyTheDisplayedFailureAndPartialRetriesKeepTheRest() {
+        val folder = tempFolder("dismiss")
+        try {
+            val disk = FileLibraryStore(folder)
+            disk.writeRecent(RecentSnapshot(listOf("prior")))
+            val fail = AtomicBoolean(true)
+            val library = Library(FaultyStore(disk, fail::get, fail::get))
+            library.setSaved("saved", true)
+            library.finishChanges()
+            val saved = checkNotNull(library.storageNotice)
+            assertEquals(Library.ISSUE_SAVED_WRITE_FAILED, saved.message)
+            library.keepRecent(false)
+            library.finishChanges()
+            val pause = checkNotNull(library.storageNotice)
+            assertEquals(Library.ISSUE_RECENT_WRITE_FAILED, pause.message)
+            saved.dismiss()
+            assertTrue(library.storageNotice === pause)
+
+            library.clearRecent()
+            library.finishChanges()
+            pause.dismiss() // Same message, different failure.
+            assertEquals(Library.ISSUE_RECENT_WRITE_FAILED, library.storageIssue)
+            fail.set(false)
+            library.clearRecent()
+            library.finishChanges()
+            assertTrue(library.recordsRecent)
+            assertTrue(library.recent.isEmpty())
+            assertEquals(Library.ISSUE_RECENT_WRITE_FAILED, library.storageIssue)
+            library.keepRecent(false)
+            library.finishChanges()
+            assertFalse(library.recordsRecent)
+            assertNull(library.storageIssue)
+        } finally {
+            Library.flushPendingWrites()
+            folder.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun retryingARemovalDoesNotWaitForAWordThatAVisitPushedOut() {
+        val folder = tempFolder("full")
+        val release = CountDownLatch(1)
+        try {
+            val disk = FileLibraryStore(folder)
+            val full = List(Library.RECENT_LIMIT) { "prior-$it" }
+            disk.writeRecent(RecentSnapshot(full))
+            val fail = AtomicBoolean(true)
+            val library = Library(FaultyStore(disk, fail::get, fail::get))
+            // Both changes fail in one write.
+            LibraryWriteQueue.recent.initialize { check(release.await(10, TimeUnit.SECONDS)) }
+            library.record("visit")
+            library.removeRecent(full[5])
+            release.countDown()
+            library.finishChanges()
+            assertEquals(full, library.recent)
+            assertEquals(Library.ISSUE_RECENT_WRITE_FAILED, library.storageIssue)
+            fail.set(false)
+            library.removeRecent(full[5])
+            library.finishChanges()
+            assertEquals(full - full[5], library.recent)
+            assertNull(library.storageIssue)
+        } finally {
+            release.countDown()
+            Library.flushPendingWrites()
+            folder.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun aFailedVisitDoesNotReopenARemovalAlreadyOnDisk() {
+        val folder = tempFolder("removed")
+        val writing = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        try {
+            val disk = FileLibraryStore(folder)
+            disk.writeRecent(RecentSnapshot(listOf("removed", "kept")))
+            val writes = AtomicInteger()
+            val library = Library(FaultyStore(disk, { false }) {
+                // The removal succeeds, but not before the visit is waiting.
+                when (writes.getAndIncrement()) {
+                    0 -> { writing.countDown(); check(release.await(10, TimeUnit.SECONDS)); false }
+                    1 -> true
+                    else -> false
+                }
+            })
+            library.removeRecent("removed")
+            assertTrue(writing.await(10, TimeUnit.SECONDS))
+            library.record("missed")
+            release.countDown()
+            library.finishChanges()
+            assertEquals(listOf("kept"), library.recent)
+            assertEquals(Library.ISSUE_RECENT_WRITE_FAILED, library.storageIssue)
+            library.record("removed")
+            library.finishChanges()
+            assertEquals(listOf("removed", "kept"), library.recent)
+            assertNull(library.storageIssue)
+        } finally {
+            release.countDown()
+            Library.flushPendingWrites()
+            folder.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun retryClearsOnlyItsOwnWriteFailureEvenWhenTheOtherFailureIsHidden() {
+        for (retrySavedFirst in listOf(false, true)) {
+            val folder = tempFolder("retry")
+            try {
+                val fail = AtomicBoolean(true)
+                val library = Library(FaultyStore(FileLibraryStore(folder), fail::get, fail::get))
+                library.setSaved("first", true)
+                library.finishChanges()
+                assertEquals(Library.ISSUE_SAVED_WRITE_FAILED, library.storageIssue)
+                library.keepRecent(false)
+                library.finishChanges()
+                assertEquals(Library.ISSUE_RECENT_WRITE_FAILED, library.storageIssue)
+                assertTrue(library.saved.isEmpty())
+                assertTrue(library.recordsRecent)
+
+                fail.set(false)
+                fun retry(saved: Boolean) {
+                    if (saved) library.setSaved("first", true) else library.keepRecent(false)
+                    library.finishChanges()
+                }
+                retry(retrySavedFirst)
+                val remaining = if (retrySavedFirst) Library.ISSUE_RECENT_WRITE_FAILED else Library.ISSUE_SAVED_WRITE_FAILED
+                assertEquals(remaining, library.storageIssue)
+                retry(!retrySavedFirst)
+                assertNull(library.storageIssue)
+                val reopened = Library(folder)
+                assertEquals(listOf("first"), reopened.saved)
+                assertFalse(reopened.recordsRecent)
+                assertNull(reopened.storageIssue)
+            } finally {
+                Library.flushPendingWrites()
+                folder.deleteRecursively()
+            }
+        }
     }
 
     @Test
@@ -682,7 +1181,7 @@ class LibraryStorageTests {
     @Test
     fun staleGenerationQueuedAfterNewerWriteStartedIsDropped() {
         Library.flushPendingWrites()
-        val stream = LibraryWriteQueue.Stream()
+        val stream = LibraryWriteQueue.saved.Stream()
         val started = CountDownLatch(1)
         val release = CountDownLatch(1)
         val order = CopyOnWriteArrayList<String>()

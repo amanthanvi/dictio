@@ -162,13 +162,13 @@ private struct SharedLookup: View {
     private func entry(_ stop: Route) -> some View {
         if let plan = stop.plan {
             let page = plan.page
-            let saved = library.isSaved(page.word)
+            let saved = library.isSaved(page.libraryWord)
             EntryView(plan: plan) { open(Route(word: $0, stay: $1)) }
                 .navigationTitle("")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
-                        EntrySaveButton(word: page.word)
+                        EntrySaveButton(page: page)
                     }
                 }
                 .sensoryFeedback(.selection, trigger: saved)
@@ -181,7 +181,6 @@ private struct SharedLookup: View {
 
 private struct RecoveryListView: View {
     @Environment(Library.self) private var library
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let heading: String
     let subtitle: String
     let hits: [Hit]
@@ -204,31 +203,8 @@ private struct RecoveryListView: View {
                 ForEach(hits) { hit in
                     let saved = library.isSaved(hit.word)
                     Button { open(hit.word) } label: {
-                        HStack(alignment: .center, spacing: 12) {
-                            VStack(alignment: .leading, spacing: 3) {
-                                if hit.pos.isEmpty {
-                                    headword(hit.word, saved: saved)
-                                } else {
-                                    ViewThatFits(in: .horizontal) {
-                                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                            headword(hit.word, saved: saved)
-                                            posLabel(hit.pos)
-                                        }
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            headword(hit.word, saved: saved)
-                                            posLabel(hit.pos)
-                                        }
-                                    }
-                                }
-                                if !hit.gloss.isEmpty {
-                                    Text(hit.gloss)
-                                        .font(.subheadline)
-                                        .foregroundStyle(Color.quiet)
-                                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
-                                        .multilineTextAlignment(.leading)
-                                }
-                            }
-                            Spacer(minLength: 0)
+                        HStack(alignment: .center, spacing: 24) {
+                            HitRow(hit: hit, first: false, saved: saved, recovery: true)
                             Image(systemName: "chevron.forward")
                                 .font(.footnote.weight(.semibold))
                                 .foregroundStyle(Color.quiet)
@@ -249,22 +225,6 @@ private struct RecoveryListView: View {
         }
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
-    }
-
-    @ViewBuilder
-    private func headword(_ word: String, saved: Bool) -> some View {
-        if saved {
-            Headword(word: word, size: 18, style: .body, saved: true)
-        } else {
-            Text(word).font(.headword(18, relativeTo: .body))
-        }
-    }
-
-    private func posLabel(_ pos: String) -> some View {
-        Text(pos)
-            .font(.footnote)
-            .foregroundStyle(Color.quiet)
-            .lineLimit(1)
     }
 }
 

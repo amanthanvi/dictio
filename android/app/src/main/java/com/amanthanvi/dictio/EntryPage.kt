@@ -343,7 +343,7 @@ internal fun EntryPage(
             item(key = "thesaurus.title", contentType = "title") {
                 Column(Modifier.entryBlock(32), verticalArrangement = Space8) {
                     HorizontalDivider(thickness = 1.5.dp, color = MaterialTheme.colorScheme.onSurface)
-                    Headword("Thesaurus", 26.sp, false, HeadingSemantics)
+                    Title("Thesaurus")
                 }
             }
             itemsIndexed(
@@ -376,12 +376,12 @@ internal fun ReadingBar(article: ArticleState, newSearch: () -> Unit, save: @Com
     Column(Modifier.windowInsetsPadding(insets)) {
         HorizontalDivider()
         Row(
-            Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+            Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Row(
-                Modifier.weight(1f).heightIn(min = 52.dp)
+                Modifier.weight(1f).heightIn(min = 56.dp)
                     .clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHigh)
                     .clickable(role = Role.Button, onClick = newSearch)
                     .semantics { contentDescription = "New search" }
@@ -475,7 +475,7 @@ private fun Header(
     modifier: Modifier = Modifier,
     menu: @Composable () -> Unit,
 ) {
-    Column(modifier, verticalArrangement = Space8) {
+    Column(modifier, verticalArrangement = Space4) {
         page.via?.let { via ->
             val viaLine = remember(via.word, via.see) {
                 buildAnnotatedString {
@@ -484,20 +484,20 @@ private fun Header(
                     append(via.see.first().text)
                 }
             }
-            Column {
-                Text(viaLine, color = quiet, style = MaterialTheme.typography.bodyMedium)
-                for (i in 1 until via.see.size) {
-                    val base = via.see[i]
-                    Jump("Also ${base.text}") { reader.open(base.word, false) }
-                }
-                if (via.own) Jump("Other meanings of ${via.word}") { reader.open(via.word, true) }
-            }
+            Text(viaLine, color = quiet, style = MaterialTheme.typography.bodyMedium)
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
             Box(Modifier.weight(1f)) { EntryHeadword(page.word, isSaved) }
             menu()
         }
         if (page.entry.ipa.isNotEmpty()) Pronunciations(page.entry.ipa, quiet, ipaStyle, reader.onCopied)
+        page.via?.let { via ->
+            for (i in 1 until via.see.size) {
+                val base = via.see[i]
+                Jump("Also ${base.text}") { reader.open(base.word, false) }
+            }
+            if (via.own) Jump("Other meanings of ${via.word}") { reader.open(via.word, true) }
+        }
         if (page.lookalikes.isNotEmpty()) RelatedWords("See also", page.lookalikes, reader.openExact)
         for (base in page.entry.also) Jump("Also ${base.text}") { reader.open(base.word, false) }
     }
@@ -506,7 +506,8 @@ private fun Header(
 @Composable
 private fun Jump(text: String, onClick: () -> Unit) = Text(
     "$text  ›",
-    Modifier.clickable(role = Role.Button, onClick = onClick).defaultMinSize(minHeight = 48.dp).wrapContentHeight(),
+    Modifier.clickable(role = Role.Button, onClick = onClick).semantics { contentDescription = text }
+        .defaultMinSize(minHeight = 48.dp).wrapContentHeight(),
     color = faint, style = MaterialTheme.typography.bodyMedium,
 )
 
@@ -618,14 +619,14 @@ private fun SenseRow(
     Row(rowModifier) {
         Text(
             item.marker,
-            gutter.alignByBaseline(),
+            gutter.alignByBaseline().clearAndSetSemantics {},
             color = if (item.depth == 0) MaterialTheme.colorScheme.onSurface else quiet,
             fontWeight = if (item.depth == 0) FontWeight.Bold else FontWeight.Medium,
             style = bodyMedium,
         )
         Column(Modifier.weight(1f).alignByBaseline(), verticalArrangement = Space6) {
             CompositionLocalProvider(LocalWordLongPressAction provides copySenseAction) {
-                DefinitionText(item.source, preview, reader, sense.gloss, label = sense.label, style = bodyLarge)
+                DefinitionText(item.source, preview, reader, sense.gloss, label = sense.label, number = item.marker, style = bodyLarge)
             }
             val examples = sense.examples
             for (i in examples.indices) {
@@ -634,13 +635,16 @@ private fun SenseRow(
                     style = exampleStyle, example = true,
                 )
             }
-            Related(sense.similar, sense.opposite, reader)
+            Related(sense.similar, sense.opposite, reader, weight = FontWeight.Medium)
         }
     }
 }
 
 @Composable
-private fun Related(similar: List<String>, opposite: List<String>, reader: Reader, general: Boolean = false) {
+private fun Related(
+    similar: List<String>, opposite: List<String>, reader: Reader,
+    general: Boolean = false, weight: FontWeight = FontWeight.SemiBold,
+) {
     if (similar.isEmpty() && opposite.isEmpty()) return
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
@@ -660,6 +664,7 @@ private fun Related(similar: List<String>, opposite: List<String>, reader: Reade
             reader.tapAction,
             copyLabel = "Copy synonyms",
             onCopy = copySimilar,
+            weight = weight,
         )
     }
     if (opposite.isNotEmpty()) {
@@ -677,6 +682,7 @@ private fun Related(similar: List<String>, opposite: List<String>, reader: Reade
             reader.tapAction,
             copyLabel = "Copy opposites",
             onCopy = copyOpposite,
+            weight = weight,
         )
     }
 }
@@ -720,7 +726,7 @@ private fun Neighbours(page: Page, reader: Reader, modifier: Modifier = Modifier
     Column(modifier) {
         Title("Nearby words", Modifier.padding(bottom = 6.dp))
         for (word in page.before) Link(word)
-        Headword(page.word, 18.sp, library.isSaved(page.word), row.semantics { contentDescription = "Current word, ${page.word}" })
+        Headword(page.word, 18.sp, library.isSaved(page.libraryWord), row.semantics { contentDescription = "Current word, ${page.word}" })
         for (word in page.after) Link(word)
     }
 }

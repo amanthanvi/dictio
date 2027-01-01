@@ -3,6 +3,13 @@ package com.amanthanvi.dictio
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.foundation.text.modifiers.TextAutoSizeLayoutScope
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
@@ -12,26 +19,36 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.graphics.takeOrElse
+import androidx.compose.ui.graphics.withSave
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 
 /** Yellow always means a saved word. Nothing else uses it. */
 val Marker = Color(0xFFFFD60A)
@@ -78,12 +95,48 @@ fun DictioTheme(content: @Composable () -> Unit) {
     MaterialTheme(colorScheme = if (isSystemInDarkTheme()) Dark else Light, typography = Type, content = content)
 }
 
-private val MarkerSpec = tween<Float>(250)
+private const val MarkerShear = 0.07f
+private val MarkerSpec = tween<Float>(200)
 private val SavedSemantics = Modifier.semantics { stateDescription = "Saved" }
+
+// Give a long spelling one smaller display size before wrapping it. Keep
+// the reader's large text setting and never ellipsize a word to make it fit.
+private data class DisplaySize(val size: TextUnit) : TextAutoSize {
+    override fun TextAutoSizeLayoutScope.getFontSize(constraints: Constraints, text: AnnotatedString): TextUnit {
+        if (fontScale > 1.35f || performLayout(constraints, text, size).lineCount == 1) return size
+        return size * 0.8f
+    }
+}
+
+/** Keep the chevron next to the last line, including when a large spelling wraps. */
+@Composable
+internal fun LinkedHeadword(
+    word: String, size: TextUnit, saved: Boolean, modifier: Modifier, label: Modifier, tint: Color,
+) {
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val arrow = remember { mutableStateOf(IntOffset.Zero) }
+    val placeArrow: (TextLayoutResult) -> Unit = remember(rtl) {
+        { text ->
+            val last = text.lineCount - 1
+            arrow.value = if (last <= 0) IntOffset.Zero else {
+                val space = if (rtl) text.getLineLeft(last) else text.size.width - text.getLineRight(last)
+                val y = (text.getLineTop(last) + text.getLineBottom(last) - text.size.height) / 2
+                IntOffset(-space.roundToInt(), y.roundToInt())
+            }
+        }
+    }
+    Row(modifier, Arrangement.spacedBy(3.dp), Alignment.CenterVertically) {
+        Headword(word, size, saved, Modifier.weight(1f, fill = false).then(label), onLayout = placeArrow)
+        Icon(Icons.Forward, null, Modifier.size(if (size >= 36.sp) 22.dp else 20.dp).offset { arrow.value }, tint)
+    }
+}
 
 /** A headword, drawn under a marker stroke when it is saved. */
 @Composable
-fun Headword(word: String, size: TextUnit, saved: Boolean, modifier: Modifier = Modifier, maxLines: Int = Int.MAX_VALUE) {
+fun Headword(
+    word: String, size: TextUnit, saved: Boolean, modifier: Modifier = Modifier, maxLines: Int = Int.MAX_VALUE,
+    onLayout: ((TextLayoutResult) -> Unit)? = null,
+) {
     // Most rows never toggle. Allocate the animation on the first change
     // and read it while drawing so each frame skips composition and layout.
     val initial = remember(word) { saved }
@@ -91,21 +144,22 @@ fun Headword(word: String, size: TextUnit, saved: Boolean, modifier: Modifier = 
     val changing = saved != initial || animation.isInitialized()
     if (changing) {
         LaunchedEffect(animation, saved) {
-            animation.value.animateTo(if (saved) 1f else 0f, MarkerSpec)
+            if (saved) animation.value.animateTo(1f, MarkerSpec) else animation.value.snapTo(0f)
         }
     }
     val localStyle = LocalTextStyle.current
     val style = remember(localStyle, size) {
         localStyle.copy(
-            fontFamily = HeadwordFont, fontWeight = FontWeight.ExtraBold, fontSize = size, lineHeight = (size.value * 1.18f).sp,
+            fontFamily = HeadwordFont, fontWeight = FontWeight.ExtraBold, fontSize = size, lineHeight = 1.18.em,
+            lineBreak = if (size >= 36.sp) LineBreak.Heading else localStyle.lineBreak,
         )
     }
     val needsLayout = saved || changing
     val layoutHolder = remember { arrayOfNulls<TextLayoutResult>(1) }
     val onTextLayout: ((TextLayoutResult) -> Unit)? = if (needsLayout) {
-        remember(layoutHolder) { { layoutHolder[0] = it } }
+        remember(layoutHolder, onLayout) { { layoutHolder[0] = it; onLayout?.invoke(it) } }
     } else {
-        null
+        onLayout
     }
     val isPlainBlackInk = if (needsLayout) {
         val contentColor = LocalContentColor.current
@@ -121,8 +175,8 @@ fun Headword(word: String, size: TextUnit, saved: Boolean, modifier: Modifier = 
                 drawContent()
                 return@drawWithContent
             }
-            val bleed = size.toPx() / 9f
-            val corner = CornerRadius(bleed * 0.75f)
+            val bleed = text.layoutInput.style.fontSize.toPx() / 9f
+            val canvas = drawContext.canvas
             fun lineWidth(i: Int) = text.getLineRight(i) - text.getLineLeft(i) + 2 * bleed
             var remaining = Float.POSITIVE_INFINITY
             if (progress < 1f) {
@@ -135,12 +189,20 @@ fun Headword(word: String, size: TextUnit, saved: Boolean, modifier: Modifier = 
                 val width = minOf(remaining, lineWidth(i))
                 if (width <= 0f) break
                 val left = text.getLineLeft(i) - bleed
-                val top = text.getLineTop(i)
-                val bottom = text.getLineBottom(i)
-                drawRoundRect(Marker, Offset(left, top), Size(width, bottom - top), corner)
-                // In dark mode, only the covered portion should turn black.
-                if (!isPlainBlackInk) clipRect(left, top, left + width, bottom) {
-                    drawText(text, Color.Black, Offset.Zero)
+                val lineTop = text.getLineTop(i)
+                val height = text.getLineBottom(i) - lineTop
+                val top = lineTop + height * 0.11f
+                val bottom = lineTop + height * 0.95f
+                // Skew only the stroke. Its center stays fixed and the ink stays upright.
+                val x = left + (top + bottom) * MarkerShear / 2
+                canvas.withSave {
+                    canvas.skew(-MarkerShear, 0f)
+                    drawRect(Marker, Offset(x, top), Size(width, bottom - top))
+                    if (!isPlainBlackInk) {
+                        canvas.clipRect(x, top, x + width, bottom)
+                        canvas.skew(MarkerShear, 0f)
+                        drawText(text, Color.Black, Offset.Zero)
+                    }
                 }
                 remaining -= width
             }
@@ -153,6 +215,7 @@ fun Headword(word: String, size: TextUnit, saved: Boolean, modifier: Modifier = 
         word,
         if (saved) drawModifier.then(SavedSemantics) else drawModifier,
         style = style,
+        autoSize = if (size >= 36.sp && word.length >= 10 && ' ' !in word) DisplaySize(size) else null,
         maxLines = maxLines,
         overflow = TextOverflow.Ellipsis,
         onTextLayout = onTextLayout,

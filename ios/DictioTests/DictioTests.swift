@@ -1,6 +1,8 @@
 import AppIntents
+import CoreTransferable
 import Foundation
 import Testing
+import UniformTypeIdentifiers
 @testable import Dictio
 
 /// Runs against the real dictionary that ships in the app.
@@ -226,7 +228,7 @@ struct TextTests {
         let long = "Serene serene " + (0..<80).map { "example\($0)" }.joined(separator: " ")
         let ranges = WordText.words(in: long)
         #expect(ranges.count == 82)
-        #expect(WordText.notable(ranges, in: long) == [0] + Array(2...12))
+        #expect(WordText.notable(ranges, in: long) == [0] + Array(2...20))
     }
 
     @Test func wordsAndSentenceStarts() {
@@ -258,12 +260,5 @@ struct TextTests {
                 #expect(String(decoding: units[range], as: UTF16.self) == String(text[word]))
             }
         }
-    }
-
-    @Test func exportQuotesCommasAndQuotes() {
-        let csv = SavedWords(words: ["ephemeral", "no such \"word\""]).csv
-        #expect(csv.hasPrefix("word,part of speech,meaning,source\r\n\"ephemeral\",\"adjective\","))
-        #expect(csv.contains("\"no such \"\"word\"\"\",\"\",\"\","))
-        #expect(csv.contains("https://en.wiktionary.org/wiki/ephemeral#English (CC BY-SA 4.0)"))
     }
 }

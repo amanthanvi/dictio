@@ -16,7 +16,7 @@ Keep list actions beside the list. Show Clear when Recent has words. Saved alway
 | --- | --- | --- |
 | Marker | `#FFD60A` | `#FFD60A` |
 | Text on marker | `#000000` | `#000000` |
-| Quiet text: labels, examples, origins | 6.7:1 grey | 8.6:1 grey |
+| Quiet text: labels, examples, origins | 6.7:1 grey | 10:1 grey on iOS, 8.6:1 on Android |
 | Background, text, separators, selection | system | system |
 
 - Buttons are drawn in ink. A saved word reverses the highlighter button to keep its state visible as the word scrolls away. Actions in a page, such as "6 more meanings", are set apart by weight.

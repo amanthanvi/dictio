@@ -49,7 +49,7 @@ private val WordButtonSizing = Modifier
     .defaultMinSize(minHeight = 32.dp)
     .wrapContentHeight(Alignment.CenterVertically)
 private val RelatedWordGap = 14.dp
-private const val MAX_ACTIONS = 12
+private const val MAX_ACTIONS = 20
 
 internal class WordLongPressAction(val label: String, val perform: () -> Unit)
 internal val LocalWordLongPressAction = staticCompositionLocalOf<WordLongPressAction?> { null }
@@ -62,7 +62,7 @@ private fun wordPart(code: Int): Boolean {
 }
 
 /** Work in the same UTF-16 offsets as Compose. A tap can stop at its
- * word, and TalkBack only needs the first few distinct long words. */
+ * word, and TalkBack only needs the first few distinct words. */
 internal inline fun forEachWord(text: String, visit: (Int, Int) -> Unit) {
     var start = -1
     var i = 0
@@ -131,6 +131,48 @@ fun startsSentence(text: String, at: Int): Boolean {
     return true
 }
 
+// Compose installs semantics when a text node attaches. Defer the scan and
+// action closures until a reader actually inspects the list of actions.
+internal class WordActions(build: () -> List<CustomAccessibilityAction>) : AbstractList<CustomAccessibilityAction>() {
+    private val entries by lazy(LazyThreadSafetyMode.NONE, build)
+    override val size get() = entries.size
+    override fun get(index: Int) = entries[index]
+}
+
+private data class LookupSpelling(val word: String, val sentenceStart: Boolean)
+
+// Let short definitions keep every word. In long passages leave room for
+// later, longer words and present the chosen actions in reading order.
+private fun lookupRanges(text: String, resolve: (String, Boolean) -> String?): List<IntRange> {
+    val firstSpelling = mutableMapOf<String, LookupSpelling>()
+    val compared = mutableSetOf<LookupSpelling>()
+    val targets = mutableMapOf<String, MutableSet<String?>>()
+    val longer = mutableListOf<IntRange>()
+    val shorter = mutableListOf<IntRange>()
+    forEachWord(text) { start, end ->
+        val short = text.codePointCount(start, end) <= 4
+        if (short && shorter.size == MAX_ACTIONS) return@forEachWord
+
+        val word = text.substring(start, end)
+        val folded = word.lowercase()
+        val spelling = LookupSpelling(word, startsSentence(text, start))
+        val first = firstSpelling.putIfAbsent(folded, spelling)
+        if (first != null) {
+            if (spelling == first || !compared.add(spelling)) return@forEachWord
+            // Only distinct spellings or sentence positions in the same group need resolution.
+            val entries = targets.getOrPut(folded) { mutableSetOf(resolve(first.word, first.sentenceStart)) }
+            if (!entries.add(resolve(word, spelling.sentenceStart))) return@forEachWord
+        }
+        if (short) {
+            shorter.add(start until end)
+        } else {
+            longer.add(start until end)
+            if (longer.size == MAX_ACTIONS) return longer
+        }
+    }
+    return (longer + shorter.take(MAX_ACTIONS - longer.size)).sortedBy { it.first }
+}
+
 /** Prose in which every word can be tapped to look it up. */
 @Composable
 fun WordText(
@@ -139,6 +181,7 @@ fun WordText(
     modifier: Modifier = Modifier,
     selected: Int? = null,
     label: String = "",
+    number: String = "",
     style: TextStyle = LocalTextStyle.current,
     color: Color = Color.Unspecified,
 ) {
@@ -148,22 +191,30 @@ fun WordText(
     val tap by rememberUpdatedState(open)
     val longPress = LocalWordLongPressAction.current
     val currentLongPress by rememberUpdatedState(longPress)
-    val actions = remember(text, longPress?.label) {
-        lazy(LazyThreadSafetyMode.NONE) {
+    val context = LocalContext.current
+    val actions = remember(text, longPress?.label, context) {
+        WordActions {
             buildList {
                 longPress?.label?.let { label ->
                     add(CustomAccessibilityAction(label) { currentLongPress?.perform?.invoke(); true })
                 }
-                val seen = mutableSetOf<String>()
-                forEachWord(text) { start, end ->
-                    if (end - start <= 4) return@forEachWord
-                    val word = text.substring(start, end)
-                    if (!seen.add(word.lowercase())) return@forEachWord
-                    add(CustomAccessibilityAction("Look up $word") {
-                        tap(word, startsSentence(text, start), start)
+                val ranges = lookupRanges(text) { word, start -> context.lexicon.resolve(word, start) }
+                val spellingCounts = ranges.groupingBy { text.substring(it) }.eachCount()
+                val wordCounts = spellingCounts.keys.groupingBy { it.lowercase() }.eachCount()
+                for (range in ranges) {
+                    val word = text.substring(range)
+                    val sentenceStart = startsSentence(text, range.first)
+                    // "Polish" and "polish" can sound the same.
+                    val folded = word.lowercase()
+                    val hint = when {
+                        (spellingCounts[word] ?: 0) > 1 -> if (sentenceStart) " at sentence start" else " within sentence"
+                        word != folded && (wordCounts[folded] ?: 0) > 1 -> ", capitalized"
+                        else -> ""
+                    }
+                    add(CustomAccessibilityAction("Look up $word$hint") {
+                        tap(word, sentenceStart, range.first)
                         true
                     })
-                    if (seen.size == MAX_ACTIONS) return@buildList
                 }
             }
         }
@@ -182,7 +233,11 @@ fun WordText(
                 },
             )
         }
-        .semantics { if (actions.value.isNotEmpty()) customActions = actions.value }
+        .semantics {
+            // Read a meaning with its number, in one stop.
+            if (number.isNotEmpty()) contentDescription = "$number, ${if (label.isEmpty()) "" else "$label. "}$text"
+            customActions = actions
+        }
     if (label.isEmpty() && selected == null) {
         Text(text, textModifier, color = color, style = style, onTextLayout = onLayout)
     } else {
@@ -219,6 +274,7 @@ fun RelatedWords(
     modifier: Modifier = Modifier,
     copyLabel: String? = null,
     onCopy: (() -> Unit)? = null,
+    weight: FontWeight = FontWeight.SemiBold,
 ) {
     var expanded by rememberSaveable(words) { mutableStateOf(false) }
     val visible = remember(words, expanded) {
@@ -226,6 +282,7 @@ fun RelatedWords(
     }
     val currentOnCopy by rememberUpdatedState(onCopy)
     val textStyle = MaterialTheme.typography.bodyMedium
+    val wordStyle = textStyle.copy(fontWeight = weight)
     val onSurface = MaterialTheme.colorScheme.onSurface
     val faint = MaterialTheme.colorScheme.onSurfaceVariant
     val titleModifier = if (copyLabel != null && onCopy != null) {
@@ -268,11 +325,11 @@ fun RelatedWords(
                     horizontalArrangement = Arrangement.spacedBy(RelatedWordGap),
                     itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
-                    WordButton(word, "$title: $word", onSurface, textStyle, copyable = true) { open(word) }
-                    WordButton("+$hidden", "$hidden more", faint, textStyle) { expanded = true }
+                    WordButton(word, "$title: $word", onSurface, wordStyle, copyable = true) { open(word) }
+                    WordButton("+$hidden", "$hidden more", faint, wordStyle) { expanded = true }
                 }
             } else {
-                WordButton(word, "$title: $word", onSurface, textStyle, copyable = true, modifier = prefix) { open(word) }
+                WordButton(word, "$title: $word", onSurface, wordStyle, copyable = true, modifier = prefix) { open(word) }
             }
         }
     }
@@ -295,7 +352,6 @@ private fun WordButton(
         modifier.then(action).semantics { contentDescription = description }
             .then(WordButtonSizing),
         color = color,
-        fontWeight = FontWeight.SemiBold,
         style = style,
     )
 }

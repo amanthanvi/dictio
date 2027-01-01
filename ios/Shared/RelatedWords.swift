@@ -2,8 +2,8 @@ import CoreText
 import SwiftUI
 import UIKit
 
-/// Expanding an earlier meaning can move a later group between the opening
-/// text and the lazy stack. Its expansion belongs to the article either way.
+/// The article only keeps nearby blocks. A group that scrolls away must
+/// still be expanded when it returns.
 @MainActor @Observable
 final class ExpandedRelatedWords {
     struct Group: Hashable {
@@ -11,71 +11,6 @@ final class ExpandedRelatedWords {
         let title: String
     }
     var groups: Set<Group> = []
-}
-
-/// A run of related words, each of which opens its entry.
-struct RelatedWords: View {
-    @Environment(ExpandedRelatedWords.self) private var expanded
-    let block: Int
-    var title: String
-    var words: [String]
-    var open: (String) -> Void
-
-    private static let shown = 8
-
-    var body: some View {
-        let group = ExpandedRelatedWords.Group(block: block, title: title)
-        let hidden = words.count <= Self.shown + 1 || expanded.groups.contains(group) ? 0 : words.count - Self.shown
-        let visible = hidden == 0 ? words : Array(words.prefix(words.count - hidden))
-        RelatedWordsRepresentable(
-            title: title,
-            words: visible,
-            allWords: words,
-            hiddenCount: hidden,
-            open: open,
-            expand: { expanded.groups.insert(group) }
-        )
-    }
-}
-
-private struct RelatedWordsRepresentable: UIViewRepresentable {
-    let title: String
-    let words: [String]
-    let allWords: [String]
-    let hiddenCount: Int
-    let open: (String) -> Void
-    let expand: () -> Void
-
-    func makeUIView(context: Context) -> RelatedWordsView {
-        RelatedWordsView()
-    }
-
-    func updateUIView(_ uiView: RelatedWordsView, context: Context) {
-        let titleFont = Font.subheadline.resolve(in: context.environment.fontResolutionContext).ctFont
-        let wordFont = Font.subheadline.weight(.semibold).resolve(in: context.environment.fontResolutionContext).ctFont
-        uiView.allWordsForCopy = allWords
-        uiView.update(
-            title: title,
-            words: words,
-            hiddenCount: hiddenCount,
-            titleFont: titleFont,
-            wordFont: wordFont,
-            rtl: context.environment.layoutDirection == .rightToLeft,
-            dark: context.environment.colorScheme == .dark,
-            highContrast: context.environment.colorSchemeContrast == .increased,
-            open: open,
-            expand: expand
-        )
-    }
-
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: RelatedWordsView, context: Context) -> CGSize? {
-        if let width = proposal.width {
-            if width <= 0 { return CGSize(width: 0, height: uiView.singleRowHeight) }
-            if !width.isFinite { return uiView.measure(width: 10_000) }
-            return uiView.measure(width: width)
-        }
-        return uiView.measure(width: 10_000)
-    }
 }
 
 /// A group shares a single view. Each word keeps its own button and tap target.
@@ -113,8 +48,8 @@ struct RelatedChipLayout {
     }
 
     static let spacing: CGFloat = 14
-    static let verticalPadding: CGFloat = 5
-    static let hitInset: CGFloat = 7
+    static let verticalPadding: CGFloat = 7
+    static let hitInset = spacing / 2
 
     let proposedWidth: CGFloat
     let contentWidth: CGFloat
@@ -730,6 +665,8 @@ final class RelatedWordsView: UIView, UIContentSizeCategoryAdjusting, UIContextM
                 }
                 element.accessibilityTraits = .button
                 element.accessibilityFrameInContainerSpace = chip.rect
+                    .insetBy(dx: -RelatedChipLayout.hitInset, dy: 0)
+                    .intersection(CGRect(origin: .zero, size: layout.size))
                 switch kind {
                 case .title:
                     continue

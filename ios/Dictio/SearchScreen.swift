@@ -40,6 +40,7 @@ struct RootScreen: View {
                     get: { Array(path.trail.dropFirst()) },
                     set: { suffix in
                         guard !path.trail.dropFirst().elementsEqual(suffix) else { return }
+                        search.cancelPendingSubmit()
                         if suffix.isEmpty, path.followsPreview { returnToPreview() }
                         else { path.trail = path.trail.prefix(1) + suffix }
                     }
@@ -75,6 +76,18 @@ struct RootScreen: View {
                         EntryScreen(route: route, open: drillIn, newSearch: startOver, recordsVisit: route !== path.preview)
                     }
             }
+            .background {
+                // One shortcut for the compact stack, including while it shows an entry.
+                Button("Search") {
+                    if path.trail.isEmpty {
+                        search.focusRequest = UUID()
+                    } else {
+                        startOver()
+                    }
+                }
+                .keyboardShortcut("f")
+                .hidden()
+            }
             .onChange(of: path.trail, initial: true) {
                 // Folding away the sidebar can reveal search without a pop.
                 // A later lookup must not inherit the discarded preview.
@@ -108,6 +121,8 @@ struct RootScreen: View {
     }
 
     private func drillIn(_ route: Route) {
+        search.cancelPendingSubmit()
+        search.focusRequest = nil
         if path.trail.isEmpty, let first = path.preview {
             guard first != route else { return }
             path.trail = [first, route]
@@ -142,7 +157,7 @@ struct SearchScreen: View {
     @State private var showsAbout = false
     @State private var confirmsClear = false
     @State private var shelfRows = ShelfRows()
-    @State private var removed: String?
+    @State private var removed: Library.SavedRemoval?
 
     var body: some View {
         let showingResults = search.hasDisplayed
@@ -165,6 +180,17 @@ struct SearchScreen: View {
             search.resume(on: screen)
             edit(search.query)
         }
+        .task {
+            // The sidebar's preview opens an entry on its own.
+            guard !inSidebar, EntryRehearsal.claim() else { return }
+            // Few people type before the keyboard has finished sliding in.
+            // Leave its first frames to the words on the shelf.
+            for await _ in NotificationCenter.default.notifications(named: UIResponder.keyboardWillShowNotification) {
+                try? await Task.sleep(for: .milliseconds(120))
+                if !Task.isCancelled { await EntryRehearsal.run(library: library) }
+                return
+            }
+        }
         .task(priority: .utility) {
             // Keep preparation out of the keyboard transition and off the critical launch path.
             for await _ in NotificationCenter.default.notifications(named: UIResponder.keyboardDidShowNotification) {
@@ -175,20 +201,25 @@ struct SearchScreen: View {
         .onDisappear { search.pause(on: screen) }
         .onChange(of: selected) { search.resetSubmission(selected: selected) }
         .safeAreaInset(edge: .bottom) {
-            if let word = removed, search.shelf == .saved, !showingResults, !library.isSaved(word) {
+            if let removal = removed, search.shelf == .saved, !showingResults {
+                let word = removal.word
                 HStack {
                     Text("Removed “\(word)”").lineLimit(2)
                     Spacer()
                     Button("Undo") {
-                        library.setSavedInBackground(word, true)
-                        removed = nil
+                        if library.undo(removal) { removed = nil }
                     }
                     .fontWeight(.medium)
                     .frame(minHeight: 44)
                 }
                 .padding(.horizontal)
                 .background(.regularMaterial)
-                .task(id: word) {
+                .onChange(of: library.isSaved(word), initial: true) {
+                    if library.isSaved(word) { removed = nil }
+                }
+                .task(id: UndoCountdown(word: word, paused: library.storageIssue != nil)) {
+                    // A storage alert covers this. Leave time to try again.
+                    guard library.storageIssue == nil else { return }
                     try? await Task.sleep(for: .seconds(6))
                     if !Task.isCancelled { removed = nil }
                 }
@@ -223,7 +254,10 @@ struct SearchScreen: View {
             }
             if search.shelf == .recent, !library.recent.isEmpty {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("Clear") { confirmsClear = true }
+                    Button("Clear") {
+                        search.cancelPendingSubmit()
+                        confirmsClear = true
+                    }
                         .font(.subheadline)
                         .accessibilityLabel("Clear recent words")
                         .confirmationDialog("Clear all recent words?", isPresented: $confirmsClear, titleVisibility: .visible) {
@@ -237,7 +271,9 @@ struct SearchScreen: View {
                         }
                 }
             } else if search.shelf == .saved {
-                ToolbarItem(placement: .topBarLeading) { SavedMenu().disabled(!library.savedReady) }
+                ToolbarItem(placement: .topBarLeading) {
+                    SavedMenu(search: search)
+                }
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button("About Dictio", systemImage: "info.circle") { search.cancelPendingSubmit(); showsAbout = true }
@@ -282,14 +318,19 @@ struct SearchScreen: View {
     }
 
     private func remove(_ word: String) {
+        search.cancelPendingSubmit()
         if word == preview { search.holdsPreview = false }
         if search.shelf == .saved {
-            library.setSavedInBackground(word, false)
-            if !library.isSaved(word) { removed = word }
+            if let removal = library.removeSaved(word) { removed = removal }
         } else {
             library.removeRecent(word)
         }
     }
+}
+
+private struct UndoCountdown: Equatable {
+    let word: String
+    let paused: Bool
 }
 
 /// Observes `search.displayed` in isolation so keystrokes after the first
@@ -345,6 +386,8 @@ private struct ResultList: View {
                                 .listRowBackground(Color(hit.word == selected ? .secondarySystemBackground : .systemBackground))
                         }
                         .listStyle(.plain)
+                        .scrollContentBackground(.hidden)
+                        .background(Color(.systemBackground))
                     } else {
                         ScrollView {
                             LazyVStack(alignment: .leading, spacing: 0) {
@@ -383,8 +426,6 @@ private struct ResultList: View {
             toggleSave: library.setSavedInBackground
         )
         .equatable()
-        .padding(.horizontal, 20)
-        .padding(.vertical, first && !inSidebar ? 12 : 10)
         .overlay(alignment: .bottom) {
             if first && !inSidebar {
                 Rectangle().frame(height: 1.5).padding(.horizontal, 20)
@@ -415,11 +456,35 @@ private struct ResultRow: View, Equatable {
             && lhs.selected == rhs.selected && lhs.saved == rhs.saved && lhs.canSave == rhs.canSave
     }
 
+    // Keep the highlighter beside the word, even if the question wraps.
+    private enum WordTop: AlignmentID {
+        static func defaultValue(in context: ViewDimensions) -> CGFloat { context[.top] }
+    }
+    private static let wordTop = VerticalAlignment(WordTop.self)
+
+    @ViewBuilder private var answer: some View {
+        let row = HitRow(hit: hit, first: first && !compact, saved: saved, selected: selected)
+            .alignmentGuide(Self.wordTop) { $0[.top] }
+        if guess {
+            VStack(alignment: .leading, spacing: compact ? 3 : 6) {
+                Text("Did you mean…").font(.subheadline)
+                    .foregroundStyle(selected ? Color.primary : Color.quiet)
+                row
+            }
+            .accessibilityElement(children: .combine)
+        } else {
+            row
+        }
+    }
+
     var body: some View {
-        ZStack(alignment: .topTrailing) {
+        ZStack(alignment: Alignment(horizontal: .trailing, vertical: Self.wordTop)) {
             Button { open(hit.word) } label: {
-                HitRow(hit: hit, first: first && !compact, saved: saved, guess: guess, selected: selected)
+                answer
                     .padding(.trailing, first && compact ? 46 : 0)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, first && !compact ? 12 : 10)
+                    .contentShape(.rect)
             }
             .accessibilityAddTraits(selected ? .isSelected : [])
             if first {
@@ -428,6 +493,7 @@ private struct ResultRow: View, Equatable {
                 } label: {
                     HighlightIcon(saved: saved)
                 }
+                .padding(.trailing, 20)
                 .disabled(!canSave)
                 .accessibilityLabel(saved ? "Remove highlight from \(hit.word)" : "Highlight and save \(hit.word)")
                 .accessibilityAddTraits(saved ? .isSelected : [])
@@ -532,14 +598,20 @@ private struct WordList: View {
                             shelfRows.request(words, at: index)
                         }
                         .onDisappear { viewport.visible[word] = nil }
+                        .listRowInsets(EdgeInsets(top: 10, leading: 20, bottom: 10, trailing: 20))
+                        .listRowSeparator(index == 0 ? .hidden : .automatic, edges: .top)
                         .listRowBackground(Color(word == selected ? .secondarySystemBackground : .systemBackground))
                         .swipeActions {
-                            Button("Remove", systemImage: "trash", role: .destructive) { remove(word) }
+                            // The destructive role takes the row away even if
+                            // the word could not be removed.
+                            Button("Remove", systemImage: "trash") { withAnimation { remove(word) } }
                                 .tint(.red)
                         }
                 }
             }
             .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .background(Color(.systemBackground))
             .onScrollPhaseChange { _, phase in
                 guard phase == .idle, let first = viewport.visible.min(by: { $0.value < $1.value }) else { return }
                 position.top = first.value == 0 ? nil : first.key
@@ -569,138 +641,6 @@ private struct ShelfRow: View {
         }
         .accessibilityAddTraits(selected ? .isSelected : [])
         .disabled(missing)
-    }
-}
-
-struct HitRow: View, Equatable {
-    var hit: Hit
-    var first: Bool
-    var saved: Bool
-    var guess = false
-    var selected = false
-    private var secondary: Color { selected ? .primary : .quiet }
-    @Environment(\.dynamicTypeSize) private var typeSize
-
-    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.hit == rhs.hit && lhs.first == rhs.first && lhs.guess == rhs.guess
-            && lhs.saved == rhs.saved && lhs.selected == rhs.selected
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: first ? 6 : 3) {
-            if guess {
-                Text("Did you mean…").font(.subheadline).foregroundStyle(secondary)
-                    .padding(.trailing, first ? 48 : 0)
-            }
-            if first {
-                HStack(spacing: 8) {
-                    headword
-                    Image(systemName: "chevron.forward")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Color.quiet)
-                        .accessibilityHidden(true)
-                }
-                .padding(.trailing, 48)
-                details.font(.subheadline)
-            } else if hit.pos.isEmpty {
-                headword
-            } else {
-                InlinePair {
-                    headword
-                    pos
-                }
-                .id(typeSize)
-            }
-            Text(hit.gloss)
-                .font(first ? .body : .subheadline)
-                .foregroundStyle(first ? Color.primary : secondary)
-                .lineLimit(first || typeSize.isAccessibilitySize ? nil : 2)
-                .fixedSize(horizontal: false, vertical: true)
-                .lineSpacing(first ? 2 : 0)
-                .padding(.top, first ? 3 : 0)
-        }
-        .padding(.vertical, first ? 0 : 1)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(.rect)
-        .accessibilityElement(children: .combine)
-    }
-
-    @ViewBuilder private var headword: some View {
-        if first || saved {
-            Headword(word: hit.word, size: first ? 36 : 18, style: first ? .largeTitle : .body, saved: saved)
-        } else {
-            Text(hit.word).font(.headword(18, relativeTo: .body))
-        }
-    }
-
-    @ViewBuilder private var details: some View {
-        let part = hit.pos.isEmpty ? nil : hit.pos
-        switch (part, hit.ipa) {
-        case let (part?, ipa?):
-            InlinePair {
-                Text(part).fontWeight(.medium)
-                Text(ipa).foregroundStyle(Color.quiet)
-            }
-        case let (part?, nil):
-            Text(part).fontWeight(.medium)
-        case let (nil, ipa?):
-            Text(ipa).foregroundStyle(Color.quiet)
-        case (nil, nil):
-            EmptyView()
-        }
-    }
-
-    private var pos: some View {
-        Text(hit.pos).font(.subheadline).foregroundStyle(secondary).fixedSize(horizontal: false, vertical: true)
-    }
-}
-
-/// Places two views side by side on their first text baseline when they fit
-/// on one line, and stacks them vertically otherwise without duplicate views.
-private struct InlinePair: Layout {
-    struct Cache {
-        var width: CGFloat?
-        var first = CGRect.zero
-        var second = CGRect.zero
-
-        var size: CGSize { first.union(second).size }
-    }
-
-    func makeCache(subviews: Subviews) -> Cache { Cache() }
-
-    func updateCache(_ cache: inout Cache, subviews: Subviews) {
-        cache = Cache()
-    }
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
-        measure(proposal.width ?? .infinity, subviews, &cache)
-        return cache.size
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
-        guard subviews.count == 2 else { return }
-        measure(bounds.width, subviews, &cache)
-        for i in subviews.indices {
-            let frame = i == 0 ? cache.first : cache.second
-            subviews[i].place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
-                              anchor: .topLeading, proposal: ProposedViewSize(frame.size))
-        }
-    }
-
-    private func measure(_ width: CGFloat, _ views: Subviews, _ cache: inout Cache) {
-        guard cache.width != width, views.count == 2 else { return }
-        let a = views[0].dimensions(in: .unspecified)
-        let b = views[1].dimensions(in: .unspecified)
-        cache.width = width
-        if a.width + 10 + b.width <= width {
-            let baseline = max(a[.firstTextBaseline], b[.firstTextBaseline])
-            cache.first = CGRect(x: 0, y: baseline - a[.firstTextBaseline], width: a.width, height: a.height)
-            cache.second = CGRect(x: a.width + 10, y: baseline - b[.firstTextBaseline], width: b.width, height: b.height)
-        } else {
-            let wrapped = ProposedViewSize(width: width, height: nil)
-            cache.first = CGRect(origin: .zero, size: views[0].sizeThatFits(wrapped))
-            cache.second = CGRect(origin: CGPoint(x: 0, y: cache.first.maxY + 2), size: views[1].sizeThatFits(wrapped))
-        }
     }
 }
 
@@ -771,7 +711,7 @@ private struct EmptyShelf: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 if saved {
-                    Text("Saved words").font(.headword(32, relativeTo: .title))
+                    Text("Saved words").font(.title.bold()).accessibilityAddTraits(.isHeader)
                     Text("Tap the highlighter beside a word to save it here.")
                         .foregroundStyle(Color.quiet)
                 } else if inSidebar {
@@ -779,17 +719,17 @@ private struct EmptyShelf: View {
                         .foregroundStyle(Color.quiet)
                 } else {
                     TitlePage(paused: paused)
+                    Divider().padding(.top, 12)
                     DisclosureGroup("Search patterns", isExpanded: $showPatterns) {
                         PatternExamples(trySearch: trySearch)
                     }
-                    .font(.subheadline.weight(.medium))
+                    .font(.subheadline.weight(.semibold))
                     .frame(minHeight: 44)
-                    .padding(.top, 4)
                 }
             }
             .frame(maxWidth: 480, alignment: .leading)
-            .padding(.horizontal, inSidebar ? 20 : 28)
-            .padding(.vertical, inSidebar ? 24 : 40)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 24)
             .frame(maxWidth: .infinity)
         }
     }
@@ -799,14 +739,12 @@ private struct TitlePage: View {
     var paused = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 4) {
             Text("Dictio")
-                .font(.headword(52, relativeTo: .largeTitle))
+                .font(.headword(44, relativeTo: .largeTitle))
                 .accessibilityAddTraits(.isHeader)
-            Rectangle().frame(height: 2)
-            Text("English dictionary & thesaurus").font(.headline)
-            Text(paused ? "Recent words are paused." : "\(Lexicon.shared.edition.headwords.formatted()) words and phrases")
-                .font(.subheadline).foregroundStyle(Color.quiet)
+            Text(paused ? "Recent words are paused." : "\(Lexicon.shared.edition.headwords.formatted()) English words and phrases")
+                .font(.callout).foregroundStyle(Color.quiet)
         }
     }
 }

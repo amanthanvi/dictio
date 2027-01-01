@@ -23,6 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -114,13 +115,15 @@ private fun LookupSheetBody(
     val route = trail.lastOrNull()
     val canGoBack = trail.size > 1
     BackHandler(canGoBack, onBack = back)
-    val storageIssue = library.storageIssue?.takeIf { it.isNotBlank() }
-    if (storageIssue != null) {
-        StorageIssueBanner(
-            message = storageIssue,
-            onDismiss = { library.storageIssue = null },
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-        )
+    val notice = library.storageNotice?.takeIf { it.message.isNotBlank() }
+    if (notice != null) {
+        key(notice) {
+            StorageIssueBanner(
+                message = notice.message,
+                onDismiss = notice::dismiss,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+        }
     }
     if (route == null) {
         val query = remember(text) { prepareSelection(text) }
@@ -164,10 +167,11 @@ private fun LookupSheetBody(
         Text("“${route.word}” is not in this edition", Modifier.padding(24.dp))
         return
     }
-    val isSaved = remember(page.word, library) { derivedStateOf { library.isSaved(page.word) } }
+    val libraryWord = page.libraryWord
+    val isSaved = remember(libraryWord, library) { derivedStateOf { library.isSaved(libraryWord) } }
     val isSavedProvider = remember(isSaved) { { isSaved.value } }
-    val toggleSaved = remember(page.word, library, isSaved) {
-        { library.setSaved(page.word, !isSaved.value) }
+    val toggleSaved = remember(libraryWord, library, isSaved) {
+        { library.setSaved(libraryWord, !isSaved.value) }
     }
     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), Arrangement.SpaceBetween) {
         if (canGoBack) {
@@ -175,7 +179,10 @@ private fun LookupSheetBody(
         } else {
             IconButton(done) { Icon(Icons.Close, "Close") }
         }
-        SaveButton(ready = library.ready, isSaved = isSavedProvider, onClick = toggleSaved)
+        SaveButton(
+            ready = library.ready, isSaved = isSavedProvider, onClick = toggleSaved,
+            word = libraryWord.takeIf { it != page.word },
+        )
     }
     val messages = remember(route) { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -198,7 +205,7 @@ private fun LookupSheetBody(
     }
     Box {
         entries.SaveableStateProvider(trail.lastIndex) {
-            RecordVisit(page.word, library)
+            RecordVisit(libraryWord, library)
             EntryPage(page, isSaved = isSavedProvider, reader = reader, padding = SheetPadding)
         }
         SnackbarHost(messages, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 24.dp))

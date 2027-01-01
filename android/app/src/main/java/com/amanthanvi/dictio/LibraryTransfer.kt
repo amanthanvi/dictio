@@ -175,11 +175,16 @@ internal fun countUnavailableWords(
 ): Int {
     if (words.isEmpty()) return 0
     require(batchSize > 0) { "batchSize must be positive" }
+    // Nearby words share compressed blocks. Group only the lookup copy
+    // and fold a short prefix once, even for long, nearly identical words.
+    val lookups = if (words.size <= batchSize) words else {
+        words.map { it.take(5).lowercase() to it }.sortedBy { it.first }.map { it.second }
+    }
     var unavailable = 0
     var index = 0
-    while (index < words.size) {
-        val end = (index + batchSize).coerceAtMost(words.size)
-        val chunk = words.subList(index, end)
+    while (index < lookups.size) {
+        val end = (index + batchSize).coerceAtMost(lookups.size)
+        val chunk = lookups.subList(index, end)
         val queryable = chunk.filter { '\n' !in it && '\r' !in it }
         val found = if (queryable.isEmpty()) {
             emptySet()
@@ -243,9 +248,7 @@ internal fun writeSavedWordsCsv(
 
 private fun writeCsvField(output: Writer, value: String) {
     output.write('"'.code)
-    for (ch in value) {
-        if (ch == '"') output.write("\"\"") else output.write(ch.code)
-    }
+    output.write(value.replace("\"", "\"\""))
     output.write('"'.code)
 }
 

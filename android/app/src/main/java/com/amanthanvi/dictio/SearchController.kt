@@ -23,6 +23,7 @@ internal class SearchController(
     private val maxPatterns: Int = maxInFlight,
     initialResult: SearchResult? = null,
     private val cached: (String) -> Suggestions? = { null },
+    private val syncInput: () -> Unit = {},
 ) {
     private class Request(val term: String, val pattern: Boolean) {
         var started = false
@@ -143,16 +144,16 @@ internal class SearchController(
         running++
         if (next.pattern) runningPatterns++
         next.job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            var slotReleased = false
-            fun releaseSlot() {
-                if (slotReleased) return
-                slotReleased = true
-                running--
-                if (next.pattern) runningPatterns--
-            }
             try {
-                val answer = suggest(next.term)
-                releaseSlot()
+                val answer = try {
+                    suggest(next.term)
+                } finally {
+                    running--
+                    if (next.pattern) runningPatterns--
+                    // An edit may have committed before the field observer ran.
+                    // Recheck even on cancellation before starting queued work.
+                    if (!disposed && scope.isActive) syncInput()
+                }
                 if (!disposed && isActive && next === request) {
                     request = null
                     result = SearchResult(next.term, answer)
@@ -163,7 +164,6 @@ internal class SearchController(
                     }
                 }
             } finally {
-                releaseSlot()
                 if (request === next) {
                     request = null
                     pendingSubmit = false

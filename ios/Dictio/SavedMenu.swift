@@ -5,10 +5,12 @@ import UniformTypeIdentifiers
 struct SavedMenu: View {
     @Environment(Library.self) private var library
     @Environment(SavedWordImport.self) private var importer
+    let search: Search
 
     var body: some View {
         Menu {
             Button(importer.busy ? "Importing…" : "Import words…", systemImage: "square.and.arrow.down") {
+                search.cancelPendingSubmit()
                 importer.showsPicker = true
             }
             .disabled(importer.busy)
@@ -29,6 +31,9 @@ struct SavedMenu: View {
             Label("Saved words options", systemImage: "ellipsis.circle")
         }
         .accessibilityLabel("Import or export saved words")
+        // A menu has no opening callback to cancel a waiting Return. Without
+        // this, its answer could push an entry over the open menu.
+        .disabled(!library.savedReady || search.opensNextAnswer)
     }
 }
 
@@ -84,50 +89,39 @@ final class SavedWordImport {
     }
 }
 
-/// Saved words as a spreadsheet/// Saved words as a spreadsheet file, so that they are not locked in here. Each
-/// row names its source, which Wiktionary's licence asks for.
+/// Saved words as a spreadsheet with Wiktionary attribution on every row.
 struct SavedWords: Transferable, Sendable {
-    var words: [String]
-
-    private static let exportBatchSize = 500
-
-    init(words: [String]) {
-        self.words = words
-    }
-
-    var csv: String {
-        Self.makeCSV(words: words)
-    }
+    let words: [String]
 
     static var transferRepresentation: some TransferRepresentation {
         DataRepresentation(exportedContentType: .commaSeparatedText) { saved in
-            await Self.makeCSVData(words: saved.words)
+            try await Self.makeCSVData(words: saved.words)
         }
         .suggestedFileName("Dictio saved words.csv")
     }
 
-    static func makeCSV(words: [String]) -> String {
+    private static func metadata(for batch: ArraySlice<String>) -> (String) -> LibraryFormat.CSVMetadata {
         var hits: [String: Hit] = [:]
-        hits.reserveCapacity(words.count)
-        let lookupable = words.filter { !$0.contains(where: \.isNewline) }
-        var start = 0
-        while start < lookupable.count {
-            let end = min(start + exportBatchSize, lookupable.count)
-            for hit in Lexicon.shared.rows(Array(lookupable[start..<end])) {
-                hits[hit.word] = hit
-            }
-            start = end
+        for hit in Lexicon.shared.rows(Array(batch)) {
+            hits[hit.word] = hit
         }
-        return LibraryFormat.makeCSV(words: words) { word in
+        return { word in
             let source = "\(Page.wiktionary(word)?.absoluteString ?? "") (CC BY-SA 4.0)"
             let hit = hits[word]
             return (pos: hit?.pos ?? "", gloss: hit?.gloss ?? "", source: source)
         }
     }
 
-    static func makeCSVData(words: [String]) async -> Data {
-        await Task.detached(priority: .userInitiated) {
-            Data(makeCSV(words: words).utf8)
-        }.value
+    private static func makeCSVData(words: [String]) async throws -> Data {
+        let export = Task.detached(priority: .userInitiated) {
+            try LibraryFormat.makeCSVData(words: words, metadata: Self.metadata)
+        }
+        return try await withTaskCancellationHandler {
+            let data = try await export.value
+            try Task.checkCancellation()
+            return data
+        } onCancel: {
+            export.cancel()
+        }
     }
 }

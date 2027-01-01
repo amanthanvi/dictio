@@ -327,16 +327,12 @@ impl Pack {
         {
             return Some(hit);
         }
-        let indexed = if bulk { self.indexed_summary(id) } else { None };
-        let hit = indexed.or_else(|| {
-            self.read_record(id, |bytes, split, end| {
-                let text = std::str::from_utf8(&bytes[..end]).ok()?.into();
-                Some(Arc::new(Summary {
-                    text,
-                    split,
-                    detail: OnceLock::new(),
-                }))
-            })
+        let hit = self.read_summary(id, bulk, |text, split| {
+            Some(Arc::new(Summary {
+                text: text.into(),
+                split,
+                detail: OnceLock::new(),
+            }))
         })?;
         // Account for the largest optional detail we allow above.
         self.summaries
@@ -346,7 +342,23 @@ impl Pack {
         Some(hit)
     }
 
-    pub(crate) fn read_record<T>(
+    /// Borrow the spelling and preview from the index or a decompressed
+    /// block. Large imports and exports never need an owned cache entry.
+    pub(crate) fn read_summary<T>(
+        &self,
+        id: u32,
+        use_index: bool,
+        read: impl FnOnce(&str, usize) -> Option<T>,
+    ) -> Option<T> {
+        if use_index && let Some((text, split)) = self.indexed_summary(id) {
+            return read(text, split);
+        }
+        self.read_record(id, |bytes, split, end| {
+            read(std::str::from_utf8(&bytes[..end]).ok()?, split)
+        })
+    }
+
+    fn read_record<T>(
         &self,
         id: u32,
         read: impl FnOnce(&[u8], usize, usize) -> Option<T>,

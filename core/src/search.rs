@@ -25,6 +25,9 @@ const LOWEST: i32 = -FORM_PENALTY;
 const SPELLING_BONUS: i32 = 20;
 /// Longest selection worth looking up, in characters.
 const MAX_QUERY: usize = 80;
+/// The first indexed read checks the whole summary table. Shorter lists
+/// cost less to read directly from their own blocks.
+const INDEX_THRESHOLD: usize = 8;
 
 #[derive(Serialize, Debug, PartialEq)]
 pub struct Suggestions {
@@ -89,7 +92,19 @@ impl Pack {
         if hits.len() == limit {
             return Suggestions { hits, guess: false };
         }
-        let rest = self.top_prefix(prefix, spellings.clone(), exact, limit.saturating_mul(2));
+        let mut rest = self.top_prefix(prefix, spellings.clone(), exact, limit.saturating_mul(2));
+        // "white russian" is first of all the people, but it is also exactly
+        // how the cocktail is spelled. Don't rank that among the completions.
+        if let Some(id) = spellings.clone().find(|&id| {
+            Some(id) != exact
+                && self.is_alias(id)
+                && self
+                    .summary(id)
+                    .is_some_and(|r| r.display() == query && self.leads_elsewhere(id, r.preview()))
+        }) {
+            rest.retain(|&i| i != id);
+            rest.insert(0, id);
+        }
         // Don't run fuzzy search on the ordinary typing path. A lone obscure
         // completion can mask a much more likely one-edit correction.
         let mut guess = false;
@@ -108,7 +123,7 @@ impl Pack {
             hits.push(hit);
             guess = true;
         }
-        self.extend(&mut hits, rest, limit);
+        self.extend(&mut hits, rest, &spellings, limit);
         if hits.is_empty() {
             let n = limit.min(8);
             let candidates = self
@@ -117,7 +132,7 @@ impl Pack {
                 .map(|(_, id)| id)
                 .take(n * 3)
                 .collect();
-            self.extend(&mut hits, candidates, n);
+            self.extend(&mut hits, candidates, &spellings, n);
             guess = !hits.is_empty();
         }
         Suggestions { hits, guess }
@@ -137,9 +152,10 @@ impl Pack {
                 .collect();
             if batch.len() <= 64 {
                 // Keep small, on-screen shelves hot between taps.
+                let use_index = batch.len() >= INDEX_THRESHOLD;
                 for (mut ids, _, word) in batch {
                     if let Some(hit) = ids.find_map(|id| {
-                        let row = self.summary(id)?;
+                        let row = self.result_summary(id, use_index)?;
                         (row.display() == word).then(|| self.to_hit(&row, id, false))
                     }) {
                         hits.push(hit);
@@ -155,18 +171,19 @@ impl Pack {
             let mut ordered = Vec::with_capacity(batch.len());
             for (mut ids, position, word) in batch {
                 let hit = ids.find_map(|id| {
-                    self.read_record(id, |bytes, split, end| {
-                        if &bytes[..split] != word.as_bytes() {
+                    self.read_summary(id, true, |text, split| {
+                        if &text[..split] != word {
                             return None;
                         }
-                        let preview = std::str::from_utf8(&bytes[split + 1..end]).ok()?;
-                        let (pos, gloss) = preview.split_once('\t').unwrap_or_default();
+                        let preview = &text[split + 1..];
+                        let form = self.is_alias(id);
+                        let (pos, gloss) = self.preview_fields(id, preview, form);
                         Some(Hit {
                             word: word.to_owned(),
-                            pos: pos.to_owned(),
-                            gloss: gloss.to_owned(),
+                            pos,
+                            gloss,
                             ipa: None,
-                            form: self.is_alias(id),
+                            form,
                         })
                     })
                 });
@@ -329,14 +346,20 @@ impl Pack {
             .unwrap_or_default();
         let collect = |ids: &mut dyn Iterator<Item = u32>| {
             let (mut words, mut keys) = (Vec::new(), vec![own.clone()]);
+            let mut phrases = 0..0;
             for i in ids.filter(|&i| !self.is_alias(i) && self.ranks()[i as usize] >= COMMON) {
+                if phrases.contains(&i) {
+                    continue;
+                }
                 let Some(record) = self.summary(i) else {
                     continue;
                 };
                 let k = key(record.display());
-                // Phrases would crowd out the words: there are dozens in "run a".
-                let word = k.starts_with(char::is_alphabetic) && !k.contains(' ');
-                if word && !keys.contains(&k) {
+                if let Some(space) = k.find(' ') {
+                    // All keys starting with "run " are phrases. Skip their
+                    // summaries in either direction, but keep "run" and "runner".
+                    phrases = self.prefix(&k[..=space]);
+                } else if k.starts_with(char::is_alphabetic) && !keys.contains(&k) {
                     keys.push(k);
                     words.push(record.display().to_owned());
                 }
@@ -447,13 +470,13 @@ impl Pack {
         }
         if glob.prefix_only() {
             let ids = self.top_prefix(scope, 0..0, listed, n);
-            return self.extend(hits, ids, limit);
+            return self.extend(hits, ids, &(0..0), limit);
         }
         // A selective prefix like "psych" or a couple of blanks is faster
         // to follow directly than to recover thousands of reverse keys.
         if glob.few_blanks() || (!glob.prefix.is_empty() && scope.len() <= 4096) {
             let found = self.walk(&glob, LOWEST, scope, listed, n, None);
-            return self.extend(hits, found.ids, limit);
+            return self.extend(hits, found.ids, &(0..0), limit);
         }
         // A frequent pattern can fill the answer in rank order before a
         // full traversal. A partial list is discarded, never merged twice.
@@ -461,12 +484,12 @@ impl Pack {
             && scope.len() > 16_384
             && let Some(ids) = self.frequent_matches(n, listed, |key| glob.matches(key))
         {
-            return self.extend(hits, ids, limit);
+            return self.extend(hits, ids, &(0..0), limit);
         }
         if !glob.suffix.is_empty()
             && let Some(ids) = self.match_suffix(&glob, &scope, listed, n)
         {
-            return self.extend(hits, ids, limit);
+            return self.extend(hits, ids, &(0..0), limit);
         }
         let groups = if glob.prefix.is_empty() {
             let groups = self.candidate_groups(&glob.literals);
@@ -505,7 +528,7 @@ impl Pack {
             found = run(LOWEST);
         }
         let ids = wildcard::merge(found, n, |id| self.score(id));
-        self.extend(hits, ids, limit);
+        self.extend(hits, ids, &(0..0), limit);
     }
 
     /// A fixed ending narrows the search to two binary bounds. For a
@@ -778,11 +801,10 @@ impl Pack {
         found
     }
 
-    /// Adds hits up to `limit`, leaving out forms of words already listed.
-    fn extend(&self, hits: &mut Vec<Hit>, ids: Vec<u32>, limit: usize) {
-        // The first use checks the summary table. A single page or a
-        // short list of neighbours costs less to read from its own block.
-        let bulk = ids.len() >= 8;
+    /// Adds hits up to `limit`, leaving out forms of words already listed
+    /// unless the same spelling also has a meaning of its own.
+    fn extend(&self, hits: &mut Vec<Hit>, ids: Vec<u32>, typed: &Range<u32>, limit: usize) {
+        let bulk = ids.len() >= INDEX_THRESHOLD;
         for id in ids {
             if hits.len() >= limit {
                 return;
@@ -790,7 +812,10 @@ impl Pack {
             let Some(record) = self.result_summary(id, bulk) else {
                 continue;
             };
-            if self.is_alias(id) && self.base_listed(id, &record, hits) {
+            if self.is_alias(id)
+                && self.base_listed(id, &record, hits)
+                && !(typed.contains(&id) && self.leads_elsewhere(id, record.preview()))
+            {
                 continue;
             }
             hits.push(self.to_hit(&record, id, hits.is_empty()));
@@ -823,8 +848,8 @@ impl Pack {
     }
 
     fn to_hit(&self, record: &Summary, id: u32, first: bool) -> Hit {
-        let (pos, gloss) = record.preview().split_once('\t').unwrap_or_default();
         let form = self.is_alias(id);
+        let (pos, gloss) = self.preview_fields(id, record.preview(), form);
         let ipa = if first && !form {
             record.detail(|| pronunciation(self.record(id)?.json()))
         } else {
@@ -832,8 +857,8 @@ impl Pack {
         };
         Hit {
             word: record.display().into(),
-            pos: pos.into(),
-            gloss: gloss.into(),
+            pos,
+            gloss,
             form,
             ipa,
         }

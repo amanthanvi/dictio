@@ -9,7 +9,9 @@ import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.io.StringWriter
 import java.util.UUID
 import org.junit.Assert.assertEquals
@@ -187,6 +189,48 @@ class LibraryTransferTests {
         assertEquals(0, summary.duplicates)
         assertEquals(95, summary.unavailable) // 5 real headwords + 95 unavailable words
         assertEquals(sampleWords, Library(folder).saved)
+    }
+
+    @Test
+    fun streamedExportPreservesQuotesAndUnicodeAcrossBatches() {
+        val words = List(EXPORT_BATCH_SIZE + 1) { "item $it, \"café 𝄞\"" }
+        val stream = ByteArrayOutputStream()
+        writeSavedWordsCsv(words, lexicon, stream)
+
+        val bytes = stream.toByteArray()
+        val text = bytes.decodeToString(throwOnInvalidSequence = true)
+        assertEquals(savedWordsCsv(words, lexicon), text)
+        assertTrue("\"item 0, \"\"café 𝄞\"\"\"" in text)
+        assertEquals(ImportParseResult.Success(words, ImportFormat.DictioCsv), parseWordImport(bytes))
+    }
+
+    @Test(expected = IOException::class)
+    fun streamedExportReportsFailureWhenTheDestinationCloses() {
+        val stream = object : ByteArrayOutputStream() {
+            override fun close() {
+                throw IOException("Could not finish writing")
+            }
+        }
+        writeSavedWordsCsv(listOf("serene"), lexicon, stream)
+    }
+
+    @Test
+    fun importBatchesKeepSavedOrderAndNeverSplitMultilineWords() {
+        val folder = tempFolder("batches")
+        val library = Library(folder)
+        library.setSaved("first", true)
+        val words = (500 downTo 0).flatMap { listOf("Z$it", "a$it") } + listOf("zen", "Zen", "two\nlines")
+        val batches = mutableListOf<List<String>>()
+        val outcome = library.importSavedDurable(words + listOf("first", "Zen"), lookupRows = { batch ->
+            batches += batch
+            batch.filter { it != "zen" }.map { Hit(it) }
+        })
+        assertEquals(3, batches.size)
+        assertTrue(batches.all { it.size in 1..EXPORT_BATCH_SIZE })
+        assertEquals(words.dropLast(1).toSet(), batches.flatten().toSet())
+        assertEquals(ImportSummary(words.size, 2, 2), (outcome as SavedImportResult.Imported).summary)
+        assertEquals(listOf("first") + words, library.saved)
+        assertEquals(library.saved, Library(folder).saved)
     }
 
     @Test

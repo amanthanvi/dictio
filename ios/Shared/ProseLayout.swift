@@ -8,6 +8,7 @@ struct ProseLayout {
         /// Baseline Y in top-down UIKit coordinates.
         let baselineY: CGFloat
         let originX: CGFloat
+        let visibleWidth: CGFloat
         let ascent: CGFloat
         let descent: CGFloat
         let utf16Range: Range<Int>
@@ -41,7 +42,9 @@ struct ProseLayout {
         }
     }
 
-    static func build(framesetter: CTFramesetter, fullLength: Int, font: CTFont, width: CGFloat) -> ProseLayout {
+    static func build(
+        framesetter: CTFramesetter, fullLength: Int, font: CTFont, width: CGFloat, lineSpacing: CGFloat? = nil
+    ) -> ProseLayout {
         let safeWidth = max(1, width)
         let targetFirstBaseline = ceil(CTFontGetAscent(font))
         guard fullLength > 0 else {
@@ -76,6 +79,8 @@ struct ProseLayout {
         // Align line 0's baseline to SwiftUI's firstTextBaseline without ever
         // pushing taller scripts/diacritics above y = 0.
         let baselineShift = max(0, targetFirstBaseline - rawFirstBaseline)
+        // Include the extra leading in the geometry shared by drawing, hits and underlines.
+        let lineSpacing = lineSpacing ?? (CTFontGetSize(font) * 0.12).rounded()
 
         var infos: [LineInfo] = []
         infos.reserveCapacity(ctLines.count)
@@ -93,12 +98,13 @@ struct ProseLayout {
             maxLineWidth = max(maxLineWidth, visibleWidth)
             let originX = origins[i].x
             if originX > 0.5 { allLeft = false }
-            let baselineY = (pathHeight - origins[i].y) + baselineShift
+            let baselineY = (pathHeight - origins[i].y) + baselineShift + CGFloat(i) * lineSpacing
             let range = CTLineGetStringRange(line)
             let info = LineInfo(
                 line: line,
                 baselineY: baselineY,
                 originX: originX,
+                visibleWidth: visibleWidth,
                 ascent: ascent,
                 descent: descent,
                 utf16Range: range.location..<(range.location + range.length)

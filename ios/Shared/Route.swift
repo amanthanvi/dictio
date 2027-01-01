@@ -11,7 +11,7 @@ final class Route: Hashable {
     @MainActor func recordVisit(in library: Library) {
         guard !visited, let page = plan?.page else { return }
         visited = true
-        library.record(page.word)
+        library.record(page.libraryWord)
     }
 
     init(word: String, stay: Bool = false) {

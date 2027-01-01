@@ -2,45 +2,8 @@ import CoreText
 import SwiftUI
 import UIKit
 
-/// Prose in which every word can be tapped to look it up.
-struct WordText: UIViewRepresentable {
-    let label: String
-    let text: String
-    let faint: Bool
-    let selected: Int?
-    let font: CTFont
-    let copyActions: [ProseCopyAction]
-    let open: (_ word: String, _ sentenceStart: Bool, _ index: Int) -> Void
-
-    func makeUIView(context: Context) -> ProseTextView {
-        ProseTextView()
-    }
-
-    func updateUIView(_ uiView: ProseTextView, context: Context) {
-        uiView.copyActions = copyActions
-        uiView.update(
-            label: label,
-            text: text,
-            faint: faint,
-            selected: selected,
-            font: font,
-            labelFont: label.isEmpty ? nil : Font.subheadline.italic().resolve(in: context.environment.fontResolutionContext).ctFont,
-            rtl: context.environment.layoutDirection == .rightToLeft,
-            dark: context.environment.colorScheme == .dark,
-            highContrast: context.environment.colorSchemeContrast == .increased,
-            open: open
-        )
-    }
-
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: ProseTextView, context: Context) -> CGSize? {
-        if let width = proposal.width {
-            if width <= 0 { return CGSize(width: 0, height: uiView.singleLineHeight) }
-            if !width.isFinite { return uiView.measure(width: 10_000) }
-            return uiView.measure(width: width)
-        }
-        return uiView.measure(width: 10_000)
-    }
-}
+/// Finds the words in prose, so each one can be tapped to look it up.
+enum WordText {}
 
 extension WordText {
     nonisolated static func words(in text: String) -> [Range<String.Index>] {
@@ -122,19 +85,50 @@ extension WordText {
         return ".!?".contains(before)
     }
 
-    nonisolated static func notable(_ words: [Range<String.Index>], in text: String) -> [Int] {
-        var seen = Set<String>()
-        seen.reserveCapacity(12)
-        var result: [Int] = []
-        result.reserveCapacity(12)
+    private struct LookupSpelling: Hashable {
+        let word: String
+        let sentenceStart: Bool
+    }
+
+    nonisolated static func notable(
+        _ words: [Range<String.Index>],
+        in text: String,
+        resolve: (String, Bool) -> String? = { Lexicon.shared.resolve($0, maybeStart: $1) }
+    ) -> [Int] {
+        // Keep short definitions like "To flow." intact. In longer passages
+        // reserve space for longer words, then restore reading order.
+        let limit = 20
+        var firstSpelling = [String: LookupSpelling]()
+        var compared = Set<LookupSpelling>()
+        var targets = [String: Set<String?>]()
+        var longer = [Int]()
+        var shorter = [Int]()
         for n in words.indices {
-            let word = text[words[n]]
-            if word.count > 4, seen.insert(word.lowercased()).inserted {
-                result.append(n)
-                if result.count == 12 { break }
+            let range = words[n]
+            let word = String(text[range])
+            let short = word.count <= 4
+            if short && shorter.count == limit { continue }
+
+            let folded = word.lowercased()
+            let spelling = LookupSpelling(word: word, sentenceStart: startsSentence(range, in: text))
+            if let first = firstSpelling[folded] {
+                guard spelling != first, compared.insert(spelling).inserted else { continue }
+                // Only distinct spellings or sentence positions in the same group need resolution.
+                let target = resolve(word, spelling.sentenceStart)
+                guard targets[folded, default: [resolve(first.word, first.sentenceStart)]].insert(target).inserted else {
+                    continue
+                }
+            } else {
+                firstSpelling[folded] = spelling
+            }
+            if short {
+                shorter.append(n)
+            } else {
+                longer.append(n)
+                if longer.count == limit { return longer }
             }
         }
-        return result
+        return (longer + shorter.prefix(limit - longer.count)).sorted()
     }
 
     nonisolated static func utf16Ranges(for words: [Range<String.Index>], in text: String) -> [Range<Int>] {
@@ -376,6 +370,15 @@ final class ProseTextView: UIView, UIContentSizeCategoryAdjusting, UIContextMenu
         tap(at: recognizer.location(in: self))
     }
 
+    // A double tap on the whole passage has no word coordinate. VoiceOver can
+    // offer its Actions instead. For the others UIKit taps the word in the
+    // middle, which at least does something they can see and undo.
+    override func accessibilityActivate() -> Bool {
+        guard UIAccessibility.isVoiceOverRunning else { return false }
+        AccessibilityNotification.Announcement("Choose a word from Actions to look it up.").post()
+        return true
+    }
+
     // VoiceOver queries custom actions only when this element is inspected.
     override var accessibilityCustomActions: [UIAccessibilityCustomAction]? {
         get {
@@ -385,18 +388,28 @@ final class ProseTextView: UIView, UIContentSizeCategoryAdjusting, UIContextMenu
             hasCachedCustomActions = true
             let (words, _) = ensureWords()
             let notable = WordText.notable(words, in: text)
-            var actions = notable.map { n in
-                let range = words[n]
-                let word = String(text[range])
-                let sentenceStart = WordText.startsSentence(range, in: text)
-                return UIAccessibilityCustomAction(name: "Look up \(word)") { [weak self] _ in
-                    self?.onOpen?(word, sentenceStart, n)
+            let bySpelling = Dictionary(grouping: notable) { text[words[$0]] }
+            let byWord = Dictionary(grouping: bySpelling.keys) { $0.lowercased() }
+            var actions = copyActions.map { item in
+                UIAccessibilityCustomAction(name: item.title) { _ in
+                    CopySupport.copy(item.text, announcement: item.announcement)
                     return true
                 }
             }
-            for item in copyActions {
-                actions.append(UIAccessibilityCustomAction(name: item.title) { _ in
-                    CopySupport.copy(item.text, announcement: item.announcement)
+            for n in notable {
+                let range = words[n]
+                let word = String(text[range])
+                let sentenceStart = WordText.startsSentence(range, in: text)
+                // "Polish" and "polish" can sound the same.
+                let hint = if (bySpelling[text[range]]?.count ?? 0) > 1 {
+                    sentenceStart ? " at sentence start" : " within sentence"
+                } else if word != word.lowercased(), (byWord[word.lowercased()]?.count ?? 0) > 1 {
+                    ", capitalized"
+                } else {
+                    ""
+                }
+                actions.append(UIAccessibilityCustomAction(name: "Look up \(word)\(hint)") { [weak self] _ in
+                    self?.onOpen?(word, sentenceStart, n)
                     return true
                 })
             }
@@ -550,69 +563,5 @@ enum ColorTraits {
         case (true, false): darkNormalInk
         case (true, true): darkHighInk
         }
-    }
-}
-
-/// Lays views out like words on a line.
-struct Flow: Layout {
-    var spacing: CGFloat
-
-    struct Cache {
-        var width: CGFloat?
-        var frames: [CGRect] = []
-        var size: CGSize = .zero
-        var rowCount: Int = 0
-    }
-
-    func makeCache(subviews: Subviews) -> Cache { Cache() }
-
-    func updateCache(_ cache: inout Cache, subviews: Subviews) {
-        cache = Cache()
-    }
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
-        layout(in: proposal.width ?? .infinity, subviews: subviews, cache: &cache).size
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
-        let frames = layout(in: bounds.width, subviews: subviews, cache: &cache).frames
-        for (view, frame) in zip(subviews, frames) {
-            view.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY), proposal: ProposedViewSize(frame.size))
-        }
-    }
-
-    private func layout(in width: CGFloat, subviews: Subviews, cache: inout Cache) -> (frames: [CGRect], size: CGSize) {
-        if let cachedWidth = cache.width,
-           cache.frames.count == subviews.count,
-           width >= cache.size.width,
-           cache.rowCount <= 1 || width <= cachedWidth
-        {
-            return (cache.frames, cache.size)
-        }
-        var at = CGPoint.zero
-        var line: CGFloat = 0
-        var maxX: CGFloat = 0
-        var maxY: CGFloat = 0
-        var rows = 1
-        var frames: [CGRect] = []
-        frames.reserveCapacity(subviews.count)
-        let proposal = ProposedViewSize(width: width, height: nil)
-        for view in subviews {
-            let size = view.sizeThatFits(proposal)
-            if at.x > 0, at.x + size.width > width {
-                at = CGPoint(x: 0, y: at.y + line)
-                line = 0
-                rows += 1
-            }
-            let frame = CGRect(origin: at, size: size)
-            frames.append(frame)
-            maxX = max(maxX, frame.maxX)
-            maxY = max(maxY, frame.maxY)
-            at.x += size.width + spacing
-            line = max(line, size.height)
-        }
-        let total = CGSize(width: maxX, height: maxY)
-        cache = Cache(width: width, frames: frames, size: total, rowCount: rows)
-        return (frames, total)
     }
 }

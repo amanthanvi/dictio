@@ -291,6 +291,11 @@ fn search_answers_and_spelling_recovery_in_the_real_edition() {
         ("running", "run", "foot"),
         ("geese", "goose", "bird"),
         ("definately", "definitely", "doubt"),
+        ("résumé", "resume", "employment"),
+        ("13er", "thirteener", "mountain"),
+        ("bemeant", "bemean", "obsolete"),
+        ("maria", "mare", "planetology"),
+        ("ora", "os", "opening"),
     ] {
         let hit = p.suggest(word, 1).hits.pop().unwrap();
         assert_eq!(hit.word, word);
@@ -298,6 +303,20 @@ fn search_answers_and_spelling_recovery_in_the_real_edition() {
             hit.pos.contains(relation) && hit.gloss.contains(meaning),
             "{hit:?}"
         );
+        if matches!(word, "résumé" | "13er" | "bemeant" | "maria" | "ora") {
+            let opened = page(&p, word, false);
+            assert_eq!(opened["via"]["focused"], true, "{word}");
+            assert_eq!(opened["via"]["see"][0][1], hit.pos, "{word}");
+            let first = &opened["entry"]["words"][0]["parts"][0]["senses"][0];
+            assert!(first["more"] != true, "hidden opening sense for {word}");
+            assert!(
+                hit.gloss.ends_with(first["gloss"].as_str().unwrap()),
+                "{word}"
+            );
+            if let Some(label) = first["label"].as_str() {
+                assert!(hit.gloss.starts_with(&format!("({label}) ")), "{word}");
+            }
+        }
     }
     assert!(p.suggest("leaves", 1).hits[0].gloss.contains(" or "));
     assert_eq!(
@@ -398,6 +417,282 @@ fn prefix_bounds_and_rank_pruning_match_a_complete_sort() {
             );
         }
     }
+}
+
+#[test]
+fn a_qualified_form_shows_the_same_sense_in_search_and_both_shelf_paths() {
+    let cases = [
+        (
+            "résumé",
+            "alternative spelling of resume (“a summary”)",
+            "To start again.",
+        ),
+        (
+            "bemeant",
+            "simple past of bemean (\"to mean, signify\")",
+            "To demean.",
+        ),
+        ("already", "form of base (“one”)", "Other meaning."),
+        ("folded", "form of hidden (“first”)", "Other meaning."),
+        ("excluded", "form of base (except “one”)", "Other meaning."),
+        (
+            "nested",
+            "plural of base: see also word (“one”)",
+            "Other meaning.",
+        ),
+        (
+            "multiple",
+            "form of base (“one” or “two”)",
+            "Other meaning.",
+        ),
+        ("warning", "form of base (“one”)", "(offensive) A warning."),
+        ("labelled", "form of base (“one”)", "A warning."),
+        ("earlier", "form of base (“one”)", "Earlier sense."),
+        ("links", "form of base (“one”)", "Multiple targets."),
+        ("duplicate", "form of base (“two”)", "Two alternatives."),
+        (
+            "different",
+            "form of base (“three”)",
+            "Wrong part of speech.",
+        ),
+        ("unverified", "form of base (“four”)", "No matching sense."),
+        ("empty", "form of base (“”)", "Other meaning."),
+        ("ambiguous", "", "form of base (“one”) or spelling of other"),
+        ("plain", "noun", "A gloss with quotes (“inside”)."),
+    ];
+    let mut items: Vec<_> = cases
+        .iter()
+        .map(|&(word, relation, gloss)| {
+            let (base, pos) = match word {
+                "résumé" => ("resume", "noun"),
+                "bemeant" => ("bemean", "verb"),
+                "folded" => ("hidden", "noun"),
+                _ => ("base", "noun"),
+            };
+            let label = if word == "labelled" { "dated" } else { "" };
+            let mut see = vec![(base, relation)];
+            if word == "links" {
+                see.push(("resume", "form of resume"));
+            }
+            let first = if word == "earlier" { gloss } else { relation };
+            let sense = serde_json::json!({"to":base,"gloss":first,"label":label});
+            write::Item {
+                key: key(word),
+                display: word.into(),
+                // Alias ranks 94, 95 and 96 straddle the summary index cutoff.
+                rank: match word {
+                    "plain" => 70,
+                    "excluded" => 94 | ALIAS,
+                    "résumé" => 95 | ALIAS,
+                    "bemeant" => 96 | ALIAS,
+                    _ => 70 | ALIAS,
+                },
+                preview: format!("{relation}\t{gloss}"),
+                json: serde_json::json!({
+                    "see":see, "words":[{"parts":[{"pos":pos,"senses":[sense]}]}]
+                })
+                .to_string(),
+            }
+        })
+        .collect();
+    for (word, parts) in [
+        (
+            "resume",
+            serde_json::json!([
+            {"pos":"verb","senses":[{"gloss":"To start again."}]},
+            {"pos":"noun","senses":[{"gloss":"A summary."}]}]),
+        ),
+        (
+            "bemean",
+            serde_json::json!([{"pos":"verb","senses":[
+                {"gloss":"To demean."},
+                {"label":"obsolete","gloss":"To mean; signify.","more":true,"examples":["A use."]}
+            ]}]),
+        ),
+        (
+            "hidden",
+            serde_json::json!([{"pos":"noun","senses":[
+                {"gloss":"First.","more":true},
+                {"gloss":"Second."}
+            ]}]),
+        ),
+        (
+            "base",
+            serde_json::json!([
+            {"pos":"noun","senses":[{"gloss":"One."},{"gloss":"Two."},{"gloss":"Two.","label":"rare"}]},
+            {"pos":"verb","senses":[{"gloss":"Three."}]}]),
+        ),
+    ] {
+        items.push(write::Item {
+            key: key(word),
+            display: word.into(),
+            rank: 60,
+            preview: "noun\tOriginal.".into(),
+            json: serde_json::json!({"words":[{"parts":parts}]}).to_string(),
+        });
+    }
+    let mut bytes = write_bytes(items, 128);
+    let p = open_bytes(&bytes);
+    bytes.extend(p.mobile_index().unwrap());
+    // Try both spellings of the same key, exact misses and repeated forms.
+    // Start with fresh caches for each batch, then reuse them.
+    let mixed = [
+        "résumé", "resume", "bemeant", "resumé", "excluded", "Résumé", "résumé",
+    ];
+    for count in [7, 8, 24, 40, 64, 65, 512, 513, 540] {
+        let app = open_bytes(&bytes);
+        let keys = mixed.into_iter().cycle().take(count);
+        let expected = p.rows(keys.clone());
+        assert_eq!(app.rows(keys.clone()), expected);
+        assert_eq!(app.rows(keys), expected);
+        for word in ["résumé", "resume", "bemeant"] {
+            for stay in [false, true] {
+                assert_eq!(app.page(word, stay), p.page(word, stay));
+            }
+        }
+    }
+    let small = p.rows(cases.iter().map(|r| r.0));
+    let bulk = p.rows(cases.iter().map(|r| r.0).cycle().take(540));
+    assert_eq!(bulk.len(), 540);
+    assert!(small.iter().cycle().take(540).eq(&bulk));
+    for (n, &(word, relation, gloss)) in cases.iter().enumerate() {
+        let hit = &small[n];
+        assert_eq!(hit, &p.suggest(word, 1).hits[0]);
+        let expected = match word {
+            "résumé" => ("alternative spelling of resume", "A summary."),
+            "bemeant" => ("simple past of bemean", "(obsolete) To mean; signify."),
+            "already" => ("form of base", "One."),
+            "folded" => ("form of hidden", "First."),
+            _ => (relation, gloss),
+        };
+        assert_eq!((hit.pos.as_str(), hit.gloss.as_str()), expected);
+        assert_eq!(hit.form, word != "plain");
+        let opened = page(&p, word, false);
+        if matches!(word, "résumé" | "bemeant" | "already" | "folded") {
+            assert_eq!(opened["via"]["focused"], true);
+            assert_eq!(opened["via"]["word"], word);
+            assert_eq!(opened["via"]["see"][0][1], hit.pos);
+            let first = &opened["entry"]["words"][0]["parts"][0]["senses"][0];
+            assert_ne!(first["more"], true, "{word}");
+        } else {
+            assert!(opened["via"].get("focused").is_none(), "{word}");
+        }
+    }
+    let opened = page(&p, "résumé", false);
+    assert_eq!(opened["word"], "resume");
+    assert_eq!(opened["via"]["word"], "résumé");
+    let parts = &opened["entry"]["words"][0]["parts"];
+    assert_eq!(parts[0]["pos"], "noun");
+    assert_eq!(parts[1]["pos"], "verb");
+    let direct = page(&p, "resume", false);
+    assert!(direct.get("via").is_none());
+    assert_eq!(direct["entry"]["words"][0]["parts"][0]["pos"], "verb");
+    let meaning = page(&p, "bemeant", false);
+    let senses = &meaning["entry"]["words"][0]["parts"][0]["senses"];
+    assert_eq!(senses[0]["label"], "obsolete");
+    assert_eq!(senses[0]["examples"][0], "A use.");
+    assert!(senses[0].get("more").is_none());
+    assert_eq!(senses[1]["gloss"], "To demean.");
+    assert_eq!(senses[1]["more"], true);
+    for (word, _, _) in cases.iter().skip(2) {
+        if *word == "folded" {
+            let opened = page(&p, word, false);
+            let senses = &opened["entry"]["words"][0]["parts"][0]["senses"];
+            assert_eq!(senses[0]["gloss"], "First.");
+            assert_eq!(senses[1]["more"], true);
+        } else if *word != "plain" {
+            assert_eq!(
+                page(&p, word, false)["entry"],
+                page(&p, "base", false)["entry"]
+            );
+        }
+    }
+    let own = page(&p, "résumé", true);
+    assert_eq!(own["word"], "résumé");
+    assert!(own.get("via").is_none());
+    assert_eq!(
+        own["entry"]["see"][0][1],
+        "alternative spelling of resume (“a summary”)"
+    );
+}
+
+#[test]
+fn a_spelling_with_its_own_meaning_is_listed_beside_its_base() {
+    let form = |word: &str, base: &str, quote: &str, rank: u8| {
+        let relation = format!("form of {base} (“{quote}”)");
+        write::Item {
+            key: key(word),
+            display: word.into(),
+            rank: rank | ALIAS,
+            preview: format!("{relation}\tOriginal."),
+            json: serde_json::json!({"see":[[base, relation]],"words":[{"parts":[
+                {"pos":"noun","senses":[{"to":base,"gloss":relation}]}]}]})
+            .to_string(),
+        }
+    };
+    let base = |word: &str, senses: Value| write::Item {
+        key: key(word),
+        display: word.into(),
+        rank: 60,
+        preview: "noun\tOriginal.".into(),
+        json: serde_json::json!({"words":[{"parts":[{"pos":"noun","senses":senses}]}]}).to_string(),
+    };
+    let mut items = vec![
+        base(
+            "resume",
+            serde_json::json!([{"gloss":"A start."},{"gloss":"A summary."}]),
+        ),
+        form("résumé", "resume", "a summary", 30),
+        form("resumé", "resume", "a start", 90),
+        base(
+            "White Russian",
+            serde_json::json!([{"gloss":"A person."},{"gloss":"A cocktail."}]),
+        ),
+        form("white russian", "White Russian", "a cocktail", 1),
+        base(
+            "Term",
+            serde_json::json!([{"gloss":"A name."},{"gloss":"An insult.","label":"archaic, offensive"}]),
+        ),
+        form("term", "Term", "an insult", 50),
+        base(
+            "Name",
+            serde_json::json!([{"gloss":"A surname."},{"gloss":"A joke.","label":"UK, slang"}]),
+        ),
+        form("name", "Name", "a joke", 50),
+    ];
+    for n in 0..30 {
+        for stem in ["resumed", "white russians"] {
+            items.push(write::Item {
+                key: key(&format!("{stem} {n}")),
+                display: format!("{stem} {n}"),
+                rank: 55,
+                preview: "noun\tAnother.".into(),
+                json: entry("Another."),
+            });
+        }
+    }
+    let p = write(items, 128);
+    // The accents were not typed, so it ranks like any other spelling. A
+    // spelling that opens on the same meaning still says nothing new.
+    let found = p.suggest("resume", 40);
+    assert_eq!(found.hits[0].word, "resume");
+    let form = found.hits.iter().find(|h| h.word == "résumé").unwrap();
+    assert_eq!(
+        (form.pos.as_str(), form.gloss.as_str()),
+        ("form of resume", "A summary.")
+    );
+    assert!(found.hits.iter().all(|h| h.word != "resumé"));
+    assert_eq!(p.suggest("résumé", 1).hits[0].word, "résumé");
+    // Typed exactly, it comes straight after the commoner capitals.
+    assert_eq!(
+        words(&p, "white russian")[..2],
+        ["White Russian", "white russian"]
+    );
+    assert_eq!(words(&p, "White Russian")[0], "White Russian");
+    // A longer or shorter query is about the base, not its spellings.
+    assert!(!words(&p, "resum").contains(&"résumé".into()));
+    assert_eq!(words(&p, "term"), ["Term"]);
+    assert_eq!(words(&p, "name"), ["Name"]);
 }
 
 #[test]
@@ -688,6 +983,13 @@ fn indexed_summaries_match_plain_records_and_fall_back_on_damage() {
             bytes[original.len() + index] ^= 0x80;
         }
         let app = open_bytes(&bytes);
+        for count in [24, 500] {
+            let words = ["missing", "A", "a", "ba", "字", "ð", "a"]
+                .into_iter()
+                .cycle()
+                .take(count);
+            assert_eq!(app.rows(words.clone()), base.rows(words), "{damage:?}");
+        }
         assert_eq!(app.has_mobile_index(), damage.is_none());
         for query in ["a", "A", "b", "ba", "olo", "ð", "字", "ing", "i*", "*a*"] {
             for limit in [40, 1, 4, 8, 80] {
@@ -1198,6 +1500,41 @@ fn neighbours_are_the_alphabetical_ones() {
     assert_eq!(
         cat["after"],
         serde_json::json!(["catalogue", "color", "definitely"])
+    );
+}
+
+#[test]
+fn neighbours_skip_whole_phrase_groups_in_both_directions() {
+    let items = [
+        "rug",
+        "run",
+        "Run",
+        "run a bath",
+        "run for it",
+        "run-in",
+        "runner",
+        "runner up",
+        "runner's high",
+        "running",
+        "rush",
+    ]
+    .into_iter()
+    .map(|word| write::Item {
+        key: key(word),
+        display: word.into(),
+        rank: 80,
+        preview: "noun\tmeaning".into(),
+        json: entry("A sense."),
+    })
+    .collect();
+    let p = write(items, 80);
+    let (before, after) = p.neighbours(p.ids("run for it").start, 2);
+    assert_eq!(before, ["rug", "Run"]);
+    assert_eq!(after, ["runner", "running"]);
+    assert_eq!(p.neighbours(p.ids("running").start, 2).0, ["Run", "runner"]);
+    assert_eq!(
+        p.neighbours(p.ids("run").start, 3).1,
+        ["runner", "running", "rush"]
     );
 }
 

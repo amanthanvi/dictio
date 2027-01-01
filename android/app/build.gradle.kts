@@ -20,7 +20,7 @@ android {
         targetSdk = 37
         versionCode = 3
         versionName = "1.0.0"
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        testInstrumentationRunner = "com.amanthanvi.dictio.DictioTestRunner"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
 

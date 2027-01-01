@@ -83,7 +83,10 @@ data class Page(
     val lookalikes: List<String> = emptyList(),
     val before: List<String> = emptyList(),
     val after: List<String> = emptyList(),
-)
+) {
+    /** The spelling that reopens the same reading from Recent or Saved. */
+    val libraryWord: String get() = via?.takeIf { it.focused }?.word ?: word
+}
 
 /** A base word and the relation to it: "go", "simple past of go". */
 typealias BaseWord = List<String>
@@ -93,7 +96,12 @@ val BaseWord.text get() = this[1]
 
 /** [own] means the form also has meanings of its own, though not everyday ones. */
 @Serializable
-data class Via(val word: String, val see: List<BaseWord>, val own: Boolean = false)
+data class Via(
+    val word: String,
+    val see: List<BaseWord>,
+    val own: Boolean = false,
+    val focused: Boolean = false,
+)
 
 @Serializable
 data class Entry(

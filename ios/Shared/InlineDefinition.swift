@@ -1,6 +1,5 @@
-import CoreText
 import Observation
-import SwiftUI
+import UIKit
 
 /// Stable identity for one gloss or example in an entry, so an occurrence
 /// belongs to its sentence even when identical text appears elsewhere.
@@ -34,7 +33,7 @@ final class ProseSlot {
 }
 
 /// Owns the single inline preview for one entry page without invalidating
-/// `EntryView` or unrelated rows in its `LazyVStack`.
+/// unrelated blocks of the article.
 @MainActor @Observable
 final class PreviewStore {
     struct Reveal: Equatable {
@@ -62,9 +61,8 @@ final class PreviewStore {
         if let existing = slots[id]?.value {
             return existing
         }
-        if slots.count > 64 {
-            slots = slots.filter { $0.value.value != nil }
-        }
+        // An entry owns one key per passage. A long jump can keep every
+        // slot alive until layout ends, so scanning here would be quadratic.
         let created = ProseSlot(item: current?.source == id ? current : nil)
         slots[id] = WeakSlot(value: created)
         return created
@@ -122,117 +120,64 @@ final class PreviewStore {
     }
 }
 
-struct DefinitionText: View, Equatable {
-    @Environment(\.fontResolutionContext) private var fontContext
-    let id: ProseID
-    let label: String
-    let text: String
-    let example: Bool
-    let copyActions: [ProseCopyAction]
-    let slot: ProseSlot
-    let preview: PreviewStore
-    let onTap: (_ source: ProseID, _ text: String, _ start: Bool, _ index: Int) -> Void
-    let onOpen: (String) -> Void
+/// The short definition of a tapped word, under the passage it came from.
+final class InlineTray: UIView, ArticleFitting {
+    let headword: HeadwordView
+    var item: InlineDefinition { didSet { refresh() } }
 
-    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.id == rhs.id
-            && lhs.label == rhs.label
-            && lhs.text == rhs.text
-            && lhs.example == rhs.example
-            && lhs.copyActions == rhs.copyActions
-            && lhs.slot === rhs.slot
-            && lhs.preview === rhs.preview
+    private let open: ArticleButton
+    private let fold = UIButton(type: .custom)
+    private let pos: UILabel
+    private let gloss: UILabel
+    private let style: ArticleStyle
+
+    init(_ item: InlineDefinition, _ style: ArticleStyle, preview: PreviewStore, onOpen: @escaping () -> Void) {
+        self.item = item
+        self.style = style
+        headword = HeadwordView(item.hit.word, 21, .title3, style)
+        pos = style.label(style.run(item.hit.pos, style.font(.footnote.weight(.medium)), .quiet))
+        open = ArticleButton(
+            headword, icon: style.symbol("chevron.forward", style.font(.footnote.weight(.semibold)), scale: .default),
+            detail: pos, gap: 5, fills: true, style, action: onOpen
+        )
+        open.accessibilityLabel = "Open \(item.hit.word)"
+        gloss = style.definition(item.hit.gloss, style.callout)
+        super.init(frame: .zero)
+        [open, fold, gloss].forEach(addSubview)
+        backgroundColor = .secondarySystemBackground
+        layer.cornerRadius = 12
+        layer.cornerCurve = .continuous
+        fold.tintColor = .label
+        fold.addAction(UIAction { _ in preview.toggleCollapse() }, for: .touchUpInside)
+        fold.accessibilityCustomActions = [UIAccessibilityCustomAction(name: "Dismiss definition") { _ in
+            preview.clear()
+            AccessibilityNotification.Announcement("Definition closed").post()
+            return true
+        }]
+        refresh()
     }
 
-    var body: some View {
-        let font = (example ? Font.callout.italic() : .body).resolve(in: fontContext).ctFont
-        let baseline = ceil(CTFontGetAscent(font))
-        VStack(alignment: .leading, spacing: 8) {
-            WordText(
-                label: label, text: text, faint: example, selected: slot.selectedIndex,
-                font: font, copyActions: copyActions
-            ) { word, start, index in
-                onTap(id, word, start, index)
-            }
-            .alignmentGuide(.firstTextBaseline) { _ in baseline }
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.leading, example ? 10 : 0)
-            .overlay(alignment: .leading) {
-                if example { Rectangle().fill(Color(.separator)).frame(width: 2) }
-            }
-            InlineTraySlot(id: id, slot: slot, preview: preview, onOpen: onOpen)
-        }
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func refresh() {
+        fold.setImage(style.image(item.collapsed ? "chevron.down" : "chevron.up", style.strong, scale: .default), for: .normal)
+        fold.accessibilityLabel = item.collapsed ? "Expand definition" : "Collapse definition"
+        pos.isHidden = item.collapsed || item.hit.pos.isEmpty
+        gloss.isHidden = item.collapsed
     }
-}
 
-private struct InlineTraySlot: View {
-    let id: ProseID
-    let slot: ProseSlot
-    let preview: PreviewStore
-    let onOpen: (String) -> Void
-
-    var body: some View {
-        if let activePreview = slot.item {
-            InlineTray(
-                item: activePreview,
-                onOpen: { onOpen(activePreview.hit.word) },
-                onToggleCollapse: { preview.toggleCollapse() },
-                onDismiss: { preview.clear() }
-            )
-            .id(id)
-            .onScrollVisibilityChange(threshold: 0.2) { visible in
-                preview.visibilityChanged(for: id, visible: visible)
-            }
+    func fit(_ width: CGFloat) -> CGSize {
+        let inner = max(1, width - 16)
+        let row = open.fit(max(1, inner - 48))
+        style.place(open, CGRect(origin: CGPoint(x: 12, y: 0), size: row), in: width)
+        style.place(fold, CGRect(x: width - 48, y: (row.height - 44) / 2, width: 44, height: 44), in: width)
+        var y = row.height
+        if !gloss.isHidden {
+            let size = gloss.fit(max(1, inner - 8))
+            style.place(gloss, CGRect(origin: CGPoint(x: 12, y: y), size: size), in: width)
+            y += size.height + 12
         }
-    }
-}
-
-private struct InlineTray: View {
-    @Environment(Library.self) private var library
-    let item: InlineDefinition
-    let onOpen: () -> Void
-    let onToggleCollapse: () -> Void
-    let onDismiss: () -> Void
-
-    var body: some View {
-        let hit = item.hit
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 4) {
-                Button(action: onOpen) {
-                    HStack(spacing: 6) {
-                        Headword(word: hit.word, size: 21, style: .title3, saved: library.isSaved(hit.word))
-                            .fixedSize(horizontal: false, vertical: true)
-                        Image(systemName: "chevron.forward").font(.footnote.weight(.semibold))
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    .contentShape(.rect)
-                }
-                .accessibilityLabel("Open \(hit.word)")
-                Button(action: onToggleCollapse) {
-                    Image(systemName: item.collapsed ? "chevron.down" : "chevron.up")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(width: 44, height: 44)
-                        .contentShape(.rect)
-                }
-                .accessibilityLabel(item.collapsed ? "Expand definition" : "Collapse definition")
-                .accessibilityAction(named: "Dismiss definition", onDismiss)
-            }
-            if !item.collapsed {
-                if !hit.pos.isEmpty {
-                    Text(hit.pos).font(.footnote.weight(.medium))
-                        .foregroundStyle(Color.quiet).padding(.bottom, 4)
-                }
-                Text(hit.gloss)
-                    .font(.callout)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.trailing, 8)
-                    .padding(.bottom, 12)
-            }
-        }
-        .buttonStyle(.plain)
-        .padding(.leading, 12)
-        .padding(.trailing, 4)
-        .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 12))
-        .accessibilityElement(children: .contain)
+        return CGSize(width: width, height: y)
     }
 }

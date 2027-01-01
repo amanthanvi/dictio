@@ -1,6 +1,8 @@
 import CoreGraphics
 import Foundation
+import SwiftUI
 import Testing
+import UIKit
 @testable import Dictio
 
 @MainActor
@@ -45,6 +47,77 @@ struct EntryInteractionTests {
         Route(word: "serene").recordVisit(in: library)
         library.finishVisits()
         #expect(library.recent == ["serene"])
+    }
+
+    @Test func libraryKeepsTheSpellingThatReopensEachMeaning() throws {
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let library = Library(folder: folder)
+        // "résumé" opens "resume" at the noun. "resume" itself opens at the verb.
+        for (opened, title, kept) in [("résumé", "resume", "résumé"), ("resume", "resume", "resume"), ("went", "go", "go")] {
+            let route = Route(word: opened)
+            let page = try #require(route.plan?.page)
+            #expect(page.word == title)
+            #expect(page.libraryWord == kept)
+            #expect(!library.isSaved(page.libraryWord), "Saving another spelling must not mark \(opened)")
+            route.recordVisit(in: library)
+            library.setSaved(page.libraryWord, true)
+        }
+        let reopened = Library(folder: folder)
+        #expect(reopened.recent == ["go", "resume", "résumé"])
+        #expect(reopened.saved == ["go", "resume", "résumé"])
+        let openings = try reopened.saved.map { word in
+            try #require(lexicon.page(word)?.entry.words.first?.parts.first)
+        }
+        #expect(openings.map(\.pos) == ["verb", "verb", "noun"])
+        #expect(openings.last?.senses.first?.gloss.contains("employment") == true)
+        reopened.setSaved("résumé", false)
+        #expect(Library(folder: folder).saved == ["go", "resume"])
+    }
+
+    @Test(arguments: ["résumé", "resume"])
+    func onlyThePageOfTheSavedSpellingIsHighlighted(saved: String) throws {
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let library = Library(folder: folder)
+        library.setSaved(saved, true)
+        let window = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.keyWindow)
+        func headwords(in view: UIView) -> [HeadwordView] {
+            view.subviews.flatMap { child in (child as? HeadwordView).map { [$0] } ?? headwords(in: child) }
+        }
+        for opened in ["résumé", "resume"] {
+            let plan = try #require(Route(word: opened).plan)
+            let state = EntryState(plan: plan)
+            let host = UIHostingController(rootView: Article(plan: plan, state: state, showsIndex: false).environment(library))
+            host.view.frame = CGRect(x: 0, y: 0, width: 390, height: 600)
+            window.addSubview(host.view)
+            defer { host.view.removeFromSuperview() }
+            host.view.layoutIfNeeded()
+            let article = try #require(state.article)
+            article.updatePropertiesIfNeeded()
+            // The reader mounts only the visible passages. Check the heading
+            // again after leaving it and returning from Nearby words.
+            for section in [EntryPlan.top, EntryPlan.neighbours, EntryPlan.top] {
+                state.jump(to: section)
+                article.layoutIfNeeded()
+                let label = section == EntryPlan.top ? "resume" : "Current word, resume"
+                let word = try #require(headwords(in: article).first { $0.accessibilityLabel == label })
+                #expect(word.convert(word.bounds, to: article).intersects(article.bounds))
+                #expect(word.saved == (opened == saved))
+                #expect(word.accessibilityValue == (opened == saved ? "Saved" : nil))
+            }
+        }
+    }
+
+    @Test func saveControlNamesTheSpellingOnlyWhenTheHeadingShowsAnother() throws {
+        let accented = EntrySaveButton(page: try #require(lexicon.page("résumé")))
+        #expect(accented.label(saved: false) == "Highlight and save résumé")
+        #expect(accented.label(saved: true) == "Remove highlight from résumé")
+        for word in ["resume", "went"] {
+            let ordinary = EntrySaveButton(page: try #require(lexicon.page(word)))
+            #expect(ordinary.label(saved: false) == "Highlight and save")
+            #expect(ordinary.label(saved: true) == "Remove highlight")
+        }
     }
 
     private struct FlatRow: Equatable {
@@ -226,14 +299,14 @@ struct EntryInteractionTests {
         let routeOne = PreviewStore()
         let routeTwo = PreviewStore()
         let slotA = routeOne.slot(for: sourceA)
-        let slotB = routeOne.slot(for: sourceB)
+        var slotB: ProseSlot? = routeOne.slot(for: sourceB)
         let routeTwoSlotA = routeTwo.slot(for: sourceA)
 
         routeOne.show(InlineDefinition(source: sourceA, index: 0, hit: hitA))
         #expect(slotA.selectedIndex == 0)
         #expect(slotA.item?.hit.word == "calm")
-        #expect(slotB.selectedIndex == nil)
-        #expect(slotB.item == nil)
+        #expect(slotB?.selectedIndex == nil)
+        #expect(slotB?.item == nil)
         #expect(routeTwoSlotA.item == nil)
         let initialReveal = routeOne.reveal
         #expect(initialReveal?.id == sourceA)
@@ -260,13 +333,16 @@ struct EntryInteractionTests {
         #expect(routeOne.visibleSource == sourceB)
         #expect(slotA.item == nil)
         #expect(slotA.selectedIndex == nil)
-        #expect(slotB.item?.hit.word == "flow")
-        #expect(slotB.selectedIndex == 3)
+        #expect(slotB?.item?.hit.word == "flow")
+        #expect(slotB?.selectedIndex == 3)
         #expect(routeOne.reveal?.id == sourceB)
 
-        // Simulating LazyVStack recycling restores the active preview and collapse state.
+        // Remounting a passage restores the active preview and collapse state.
         routeOne.toggleCollapse()
-        let recreatedSlotB = ProseSlot(item: routeOne.current?.source == sourceB ? routeOne.current : nil)
+        let previousSlot = { [weak slotB] in slotB }
+        slotB = nil
+        #expect(previousSlot() == nil)
+        let recreatedSlotB = routeOne.slot(for: sourceB)
         #expect(recreatedSlotB.item?.collapsed == true)
         #expect(recreatedSlotB.selectedIndex == 3)
 
@@ -276,7 +352,7 @@ struct EntryInteractionTests {
         routeOne.clearIfOwned(by: [sourceB.sense])
         #expect(routeOne.current == nil)
         #expect(routeOne.visibleSource == nil)
-        #expect(slotB.item == nil)
-        #expect(slotB.selectedIndex == nil)
+        #expect(recreatedSlotB.item == nil)
+        #expect(recreatedSlotB.selectedIndex == nil)
     }
 }

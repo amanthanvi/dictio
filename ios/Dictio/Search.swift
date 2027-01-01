@@ -53,7 +53,7 @@ final class Search {
             } else if let answer = recentAnswers.last(where: { $0.term == next }) {
                 displayed = answer
             }
-            submission = .idle
+            if submission != .idle { submission = .idle }
         }
     }
     var focusRequest: UUID? = UUID()
@@ -62,7 +62,12 @@ final class Search {
     /// the reader was following a link. Resume previews on the next edit.
     var holdsPreview = false
     var shelf = Shelf.recent {
-        didSet { if shelf != oldValue { holdsPreview = false } }
+        didSet {
+            if shelf != oldValue {
+                holdsPreview = false
+                cancelPendingSubmit()
+            }
+        }
     }
     var term: String { request?.term ?? "" }
     /// Stored separately from `displayed` so the search chrome only updates
@@ -72,7 +77,9 @@ final class Search {
     private(set) var request: Request?
 
     @ObservationIgnored private var activeScreen: UUID?
-    @ObservationIgnored private var submission = Submission.idle
+    private var submission = Submission.idle
+    /// Return was pressed before its answer arrived.
+    var opensNextAnswer: Bool { submission == .waiting }
     @ObservationIgnored private var generation: UInt64 = 0
     @ObservationIgnored private var recentAnswers: [Answer] = []
     @ObservationIgnored private(set) var job: Task<Void, Never>?

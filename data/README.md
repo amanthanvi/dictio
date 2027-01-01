@@ -20,7 +20,7 @@ To build it yourself, run `scripts/build-pack.sh`. It fetches the inputs listed 
 
 The published file and its `PACK_SHA256` stay unchanged. Both mobile builds append the same two tables to a copy in their build directory. Together they add 4.75 MB in edition `2026-10-30.1`.
 
-- The first table stores the opening definitions of about 8,200 common words together. Typing the first letter can otherwise require decompressing a separate block for each result. Ranking and pronunciation still come from the dictionary.
+- The first table stores the opening definitions of about 8,200 common words together. Search, Recent, Saved and file transfers can read a batch without decompressing a separate block for each common word. The spelling must still match exactly for a saved word. Ranking, pronunciation and full articles come from the original dictionary.
 - The second groups words by ending, records which letters and letter pairs appear in each group of 128 headwords, and lists the most common spellings in rank order. A search like `*ology` checks groups of words with a shared ending. For a pattern like `*sh??ing`, the engine marks possible matches in a temporary bit set, then checks them in parallel against the spelling index. For `*mancy*`, the engine skips groups that lack a required pair and checks each candidate against the full pattern.
 
 To reproduce the bundled resource from a verified download, run this at the repository root.
@@ -31,6 +31,8 @@ scripts/check-quality.sh compare build/en.dictio build/mobile/en.dictio
 ```
 
 The app copy begins with the complete original file. The build verifies the spelling table. The app checks each additional table on first use. Missing or damaged tables fall back to the original dictionary. No index is built on the phone.
+
+The table checks do not cover the compressed articles. If an article is damaged, its preview can still be readable. Verify the original file with `scripts/fetch-pack.sh` before packaging. The indexed copy should start with exactly those verified bytes.
 
 To compare lookup times, run the same release binary against each file. The first-letter test opens a fresh dictionary for each letter of the alphabet. The operating system can still cache file pages. These measurements exclude the phone’s keyboard, layout and display.
 
@@ -66,6 +68,10 @@ cargo run --release --example try -p dictio-core -- build/en.dictio ephem "take 
 ## Search answers
 
 `builder/src/preview.rs` prepares the preview during the build. It follows short, unambiguous form chains and checks selected readings against their source senses. Shorter readings adapt the cited Wiktionary senses under the same licence. Full articles retain other meanings and usage labels. The tab-separated summary now pairs one part of speech or a form relationship with its explanation. The record layout is unchanged.
+
+Some editions pair an explicit cross-reference with the first definition of its target. That gave *résumé* the verb meaning of *resume*. For forms that quote a meaning, the reader checks the first sense of the form and looks for one matching definition under the same part of speech in the base article. It keeps the target's usage label. The four reviewed paraphrases in `core/src/form.rs` also require the cited wording in the base article. Ambiguous matches and labelled previews keep the edition's text. Search, inline definitions and exports share this check. Opening *résumé* brings that noun sense to the top of the full article. Opening *resume* directly keeps the edition's order.
+
+For a verified match the engine sets `via.focused` on the opened page, even when the selected meaning is already first. The short relationship above the article matches search. The original quotation remains in the form’s own entry. The apps store `via.word` for these visits and saves so reopening the word selects the same meaning. Other redirects keep the base spelling.
 
 ## What is left out
 

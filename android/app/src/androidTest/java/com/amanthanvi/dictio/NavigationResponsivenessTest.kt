@@ -417,6 +417,24 @@ class SearchResponsivenessTest {
         }
     }
 
+    @Test fun clearingAndRetypingTheSameTermBeforeCompositionRestoresTheAnswer() {
+        val term = "sidebar-${System.nanoTime()}"
+        val hits = Suggestions(listOf(Hit("serene", gloss = "Calm.")))
+        targetContext.dictioApp.cache.putSuggestions(term, hits)
+        val search = Search(term).apply {
+            wantsFocus = false
+            result = SearchResult(term, hits)
+        }
+        compose.setContent { DictioTheme { SearchScreen(search, "bank", {}, {}, inSidebar = true) } }
+        compose.runOnIdle {
+            search.query = ""
+            search.result = null
+            search.query = term
+        }
+        compose.onNodeWithText("Calm.").assertIsDisplayed()
+        compose.runOnIdle { assertEquals(term, search.result?.term) }
+    }
+
     @Test fun editingBeforeTheFirstRestoredAnswerResetsItsScrollPosition() {
         val restoration = StateRestorationTester(compose)
         val saver = Search.saver()

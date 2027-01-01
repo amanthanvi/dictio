@@ -1,5 +1,8 @@
+import CoreTransferable
 import Foundation
+import Synchronization
 import Testing
+import UniformTypeIdentifiers
 @testable import Dictio
 
 struct LibraryFormatTests {
@@ -95,13 +98,76 @@ struct LibraryFormatTests {
         ])
     }
 
-    @Test func savedWordsRoundTripsCSVWithAttributionAndMultilineWord() throws {
-        let input = ["ephemeral", "Polish", "no such \"word\"", "comma,word", "line\nbreak"]
-        let csv = SavedWords(words: input).csv
-        #expect(csv.hasPrefix("word,part of speech,meaning,source\r\n"))
+    @Test func savedWordsRoundTripsCSVWithAttributionAndMultilineWord() async throws {
+        let input = ["ephemeral", "Polish", "no such \"word\"", "comma,word", "run\ncat", "résumé", "resume"]
+        let export = SavedWords(words: input)
+        #expect(export.suggestedFilename == "Dictio saved words.csv")
+        let data = try await export.exported(as: .commaSeparatedText)
+        let csv = String(decoding: data, as: UTF8.self)
+        #expect(csv.hasPrefix("word,part of speech,meaning,source\r\n\"ephemeral\",\"adjective\","))
         #expect(csv.contains("https://en.wiktionary.org/wiki/ephemeral#English (CC BY-SA 4.0)"))
-        let parsed = try LibraryFormat.parseImport(data: Data(csv.utf8), kind: .csv)
-        #expect(parsed == input)
+        #expect(csv.contains("\"no such \"\"word\"\"\",\"\",\"\","))
+        #expect(csv.contains("\"run\ncat\",\"\",\"\",\"https://en.wiktionary.org/wiki/run%0Acat#English (CC BY-SA 4.0)\"\r\n"))
+        #expect(csv.contains("\"résumé\",\"alternative spelling of resume\",\"(chiefly Canada, US, Australia) A summary"))
+        #expect(csv.contains("\"resume\",\"verb\",\"To start (something) again"))
+        #expect(try LibraryFormat.parseImport(data: data, kind: .csv) == input)
+    }
+
+    @Test func csvExportBatchesLookupsAndSurvivesUTF8BufferFlushes() throws {
+        let folder = URL.temporaryDirectory.appending(path: "dictio-export-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let words = (0..<1_003).map { "word-\($0)" }
+        let longText = String(repeating: "é🙂", count: 20_000)
+        var batchSizes: [Int] = []
+        let data = try LibraryFormat.makeCSVData(words: words, temporaryDirectory: folder) { batch in
+            batchSizes.append(batch.count)
+            let source = "batch \(batch.startIndex)"
+            return { word in
+                let gloss = word == words.last ? "\(longText)\"\u{0301}\r\nlast line" : ""
+                return ("noun", gloss, source)
+            }
+        }
+
+        #expect(batchSizes == [500, 500, 3])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+        #expect(try LibraryFormat.parseImport(data: data, kind: .csv) == words)
+        let csv = String(decoding: data, as: UTF8.self)
+        #expect(csv.contains("\"word-499\",\"noun\",\"\",\"batch 0\"\r\n\"word-500\",\"noun\",\"\",\"batch 500\"\r\n"))
+        #expect(csv.hasSuffix("\"word-1002\",\"noun\",\"\(longText)\"\"\u{0301}\r\nlast line\",\"batch 1000\"\r\n"))
+    }
+
+    @Test func csvExportLeavesNoFileAfterFailureInLaterBatch() throws {
+        enum LookupError: Error { case unavailable }
+        let folder = URL.temporaryDirectory.appending(path: "dictio-export-failure-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let words = (0..<501).map { "word-\($0)" }
+        let gloss = String(repeating: "example", count: 10_000)
+        #expect(throws: LookupError.unavailable) {
+            try LibraryFormat.makeCSVData(words: words, temporaryDirectory: folder) { batch in
+                guard batch.startIndex == 0 else { throw LookupError.unavailable }
+                return { word in ("", word == words.first ? gloss : "", "") }
+            }
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+    }
+
+    @Test func cancelledCSVExportLeavesNoFile() async throws {
+        let folder = URL.temporaryDirectory.appending(path: "dictio-export-cancel-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let export = Task.detached {
+            try LibraryFormat.makeCSVData(words: ["word"], temporaryDirectory: folder) { _ in
+                withUnsafeCurrentTask { $0?.cancel() }
+                return { _ in ("", "", "") }
+            }
+        }
+        await #expect(throws: CancellationError.self) { try await export.value }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
     }
 
     @MainActor
@@ -133,13 +199,40 @@ struct LibraryFormatTests {
     }
 
     @MainActor
+    @Test func importBatchesDoNotChangeSavedOrderOrSplitMultilineWords() async throws {
+        let folder = URL.temporaryDirectory.appending(path: "dictio-batches-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let library = Library(folder: folder)
+        library.setSaved("first", true)
+        let words = (0..<501).reversed().flatMap { ["Z\($0)", "a\($0)"] } + ["zen", "Zen", "two\nlines"]
+        let rows = (words + ["first", "Zen"]).map { "\"\($0)\",,,\r\n" }
+        let data = Data(("word,part of speech,meaning,source\r\n" + rows.joined()).utf8)
+        let calls = Mutex<[[String]]>([])
+        let report = try await library.importSaved(data: data, kind: .csv) { batch in
+            calls.withLock { $0.append(batch) }
+            return Set(batch.filter { $0 != "zen" })
+        }
+        let batches = calls.withLock { $0 }
+        #expect(batches.map(\.count) == [500, 500, 5])
+        #expect(Set(batches.joined()) == Set(words.dropLast() + ["first"]))
+        #expect(report == SavedImportReport(
+            totalEntries: words.count + 2, added: words.count, alreadySaved: 1, duplicateInFile: 1, unavailable: 2
+        ))
+        #expect(library.saved == ["first"] + words)
+        #expect(Library(folder: folder).saved == library.saved)
+    }
+
+    @MainActor
     @Test func largeLibrarySurvivesFileTransferAndExtensionWrites() async throws {
         let folder = URL.temporaryDirectory.appending(path: "dictio-transfer-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
         let app = Library(folder: folder)
-        let words = ["went", "centre", "fungi"] + (3..<10_000).map { "unlisted-fixture-\($0)" }
+        var words = (0..<10_000).map { "unlisted-fixture-\($0)" }
+        words[0] = "went"
+        words[500] = "centre"
+        words[9_998] = "fungi"
         let file = folder.appendingPathComponent("saved.csv")
-        let data = await SavedWords.makeCSVData(words: words)
+        let data = try await SavedWords(words: words).exported(as: .commaSeparatedText)
         try data.write(to: file, options: .atomic)
         let report = try await app.importSaved(from: file) { batch in
             Set(Lexicon.shared.rows(batch).map(\.word))

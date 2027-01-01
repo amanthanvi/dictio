@@ -1,15 +1,21 @@
 package com.amanthanvi.dictio
 
 import android.Manifest
+import android.app.Application
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.view.KeyEvent
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.performScrollToNode
@@ -17,6 +23,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -25,10 +32,15 @@ import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.AndroidJUnitRunner
 import java.io.File
+import java.nio.file.Files
 import java.util.UUID
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -39,6 +51,19 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
+
+/** Start the app with a fresh library before its first background read. */
+class DictioTestRunner : AndroidJUnitRunner() {
+    override fun newApplication(cl: ClassLoader, className: String, context: Context): Application {
+        val folder = Files.createTempDirectory(context.cacheDir.toPath(), "dictio-test-").toFile()
+        val isolated = object : ContextWrapper(context) {
+            override fun getFilesDir() = folder
+        }
+        return super.newApplication(cl, className, isolated).also {
+            check(it.filesDir == folder && it.filesDir != context.filesDir)
+        }
+    }
+}
 
 /** Runs against the real dictionary that ships in the app. */
 @RunWith(AndroidJUnit4::class)
@@ -75,6 +100,28 @@ class LexiconTest {
         }
     }
 
+    @Test fun focusedRedirectUsesItsSourceSpellingToReopenTheSearchMeaning() {
+        val hit = lexicon.suggest("résumé", 1).hits.single()
+        val focused = lexicon.page("résumé")!!
+        val via = focused.via!!
+        val first = focused.entry.words.first().parts.first()
+        assertEquals("resume", focused.word)
+        assertEquals("résumé", focused.libraryWord)
+        assertTrue(via.focused)
+        assertEquals(listOf("resume", "alternative spelling of resume"), via.see.first())
+        assertEquals("noun", first.pos)
+        assertTrue(first.senses.first().gloss.contains("employment experiences and qualifications"))
+        assertEquals(focused.libraryWord, hit.word)
+        assertTrue(hit.gloss.endsWith(first.senses.first().gloss))
+
+        val direct = lexicon.page("resume")!!
+        assertEquals("resume", direct.libraryWord)
+        assertEquals("verb", direct.entry.words.first().parts.first().pos)
+        val ordinary = lexicon.page("went")!!
+        assertFalse(ordinary.via!!.focused)
+        assertEquals("go", ordinary.libraryWord)
+    }
+
     @Test fun textBeyondAsciiSurvivesTheBridge() {
         assertEquals("café", lexicon.page("café")!!.word)
         assertTrue(lexicon.page("café")!!.entry.ipa.first().text.contains("æ"))
@@ -96,10 +143,15 @@ class LexiconTest {
         assertFalse(Manifest.permission.INTERNET in info.requestedPermissions.orEmpty())
     }
 
-    @Test fun exportQuotesCommasAndQuotes() {
-        val csv = savedWordsCsv(listOf("ephemeral", "no such \"word\""), lexicon)
+    @Test fun exportPreservesQuotesAccentsAndTheirMeanings() {
+        val words = listOf("ephemeral", "no such \"word\"", "résumé", "resume")
+        val csv = savedWordsCsv(words, lexicon)
         assertTrue(csv.startsWith("word,part of speech,meaning,source\r\n\"ephemeral\",\"adjective\","))
         assertTrue("\"no such \"\"word\"\"\",\"\",\"\"," in csv)
+        assertTrue("\"résumé\",\"alternative spelling of resume\",\"(chiefly Canada, US, Australia) A summary" in csv)
+        assertTrue("\"resume\",\"verb\",\"To start (something) again" in csv)
+        val parsed = parseWordImport(csv.encodeToByteArray(), mimeType = "text/csv", displayName = "saved.csv")
+        assertEquals(words, (parsed as ImportParseResult.Success).words)
     }
 }
 
@@ -164,15 +216,26 @@ class FlowTest {
 
     @Test fun removingFromSavedCanBeUndoneWithoutOpeningTheWord() {
         val library = context.library
-        app.runOnIdle { library.setSaved("chrysalis", true) }
+        app.runOnIdle {
+            library.setSaved("chrysalis", true)
+            library.setSaved("moth", true)
+        }
         try {
             app.onNodeWithText("Saved").performClick()
             app.onNodeWithContentDescription("Remove chrysalis").performClick()
             app.onNodeWithText("Undo").performClick()
             app.onNodeWithText("chrysalis").assertExists()
             app.onNodeWithContentDescription("Remove chrysalis").assertExists()
+            app.runOnIdle { assertEquals(listOf("moth", "chrysalis"), library.saved.take(2)) }
+            app.onNodeWithText("chrysalis").performTouchInput { longClick() }
+            app.onNodeWithText("Remove highlight").performClick()
+            app.onNodeWithText("Undo").performClick()
+            app.runOnIdle { assertEquals(listOf("moth", "chrysalis"), library.saved.take(2)) }
         } finally {
-            app.runOnIdle { library.setSaved("chrysalis", false) }
+            app.runOnIdle {
+                library.setSaved("chrysalis", false)
+                library.setSaved("moth", false)
+            }
         }
     }
 
@@ -218,6 +281,102 @@ class FlowTest {
         app.onNodeWithContentDescription("Remove highlight from serenity").assertIsOn().performClick()
         app.onNodeWithContentDescription("Highlight and save serenity").assertIsOff()
         assertFalse("serenity" in context.library.saved)
+    }
+
+    @Test fun focusedRedirectSavesAndReopensFromBothShelves() {
+        val library = context.library
+        app.waitUntil(5_000) { library.ready }
+        val words = listOf("résumé", "resume")
+        val savedBefore = app.runOnIdle { words.associateWith(library::isSaved) }
+        val recentBefore = app.runOnIdle { library.recent.toList() }
+        val recording = app.runOnIdle { library.recordsRecent }
+        val field = app.onNode(hasSetTextAction())
+        val search = app.onNodeWithContentDescription("New search")
+        val save = app.onNodeWithContentDescription("Highlight and save résumé")
+        val remove = app.onNodeWithContentDescription("Remove highlight from résumé")
+        val relation = "résumé: alternative spelling of resume"
+        fun assertFocusedReader() {
+            app.waitUntil(5_000) { app.onAllNodesWithText(relation).fetchSemanticsNodes().isNotEmpty() }
+            app.onNodeWithText("resume").assertExists()
+            app.onNode(hasScrollToNodeAction())
+                .performScrollToNode(hasText("employment experiences and qualifications", substring = true))
+        }
+
+        try {
+            app.runOnIdle {
+                library.keepRecent(true)
+                words.forEach { library.setSaved(it, false) }
+            }
+            field.performTextInput("résumé")
+            app.waitUntil(5_000) {
+                app.onAllNodesWithContentDescription("Highlight and save résumé").fetchSemanticsNodes().isNotEmpty()
+            }
+            save.assertIsOff().performClick()
+            field.assertIsFocused().assertTextContains("résumé")
+            app.runOnIdle {
+                assertEquals(listOf("résumé"), library.saved.filter { it in words })
+                assertEquals(recentBefore, library.recent)
+            }
+            field.performImeAction()
+            assertFocusedReader()
+            remove.assertIsOn()
+            app.runOnIdle { assertEquals("résumé", library.recent.first()) }
+
+            app.runOnUiThread {
+                assertTrue(
+                    app.activity.window.callback.dispatchKeyEvent(
+                        KeyEvent(0L, 0L, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_S, 0, KeyEvent.META_CTRL_ON),
+                    ),
+                )
+            }
+            save.assertIsOff().performClick()
+            app.runOnIdle { assertEquals(listOf("résumé"), library.saved.filter { it in words }) }
+            val nearby = hasContentDescription("Current word, resume")
+            app.onNode(hasScrollToNodeAction()).performScrollToNode(nearby)
+            assertEquals("Saved", app.onNode(nearby).fetchSemanticsNode().config.getOrNull(SemanticsProperties.StateDescription))
+
+            for (shelf in listOf("Recent", "Saved")) {
+                search.performClick()
+                app.onNodeWithText(shelf).performClick()
+                app.onNode(hasText("résumé") and hasClickAction()).performClick()
+                assertFocusedReader()
+                remove.assertIsOn()
+            }
+
+            search.performClick()
+            field.performTextInput("resume")
+            field.performImeAction()
+            app.waitUntil(5_000) {
+                app.onAllNodesWithContentDescription("Highlight and save").fetchSemanticsNodes().isNotEmpty()
+            }
+            app.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("To start (something) again", substring = true))
+            app.onNodeWithContentDescription("Highlight and save").assertIsOff().performClick()
+            app.runOnIdle {
+                assertEquals(listOf("resume", "résumé"), library.saved.filter { it in words })
+                assertEquals(listOf("resume", "résumé"), library.recent.take(2))
+            }
+        } finally {
+            app.runOnIdle {
+                savedBefore.forEach { (word, saved) ->
+                    if (library.isSaved(word) != saved) library.setSaved(word, saved)
+                }
+                words.filterNot { it in recentBefore }.forEach(library::removeRecent)
+                library.keepRecent(recording)
+            }
+        }
+    }
+
+    @Test fun lookingUpTheCurrentWordKeepsTheExistingPreviewAndExplainsWhy() {
+        val field = app.onNode(hasSetTextAction())
+        field.performTextInput("serene")
+        field.performImeAction()
+        val example = "She looked at her students with joviality and a serene mentality."
+        app.waitUntil(5_000) { app.onAllNodesWithText(example).fetchSemanticsNodes().isNotEmpty() }
+        app.onNodeWithText("Calm, peaceful, unruffled.").performTouchInput { click(Offset(width * 0.08f, center.y)) }
+        val actions = app.onNodeWithText(example).fetchSemanticsNode().config[SemanticsActions.CustomActions]
+        app.runOnIdle { assertTrue(actions.single { it.label == "Look up serene" }.action()) }
+        app.onNodeWithText("“serene” is already open").assertExists()
+        app.onNodeWithContentDescription("Open calm").assertExists()
     }
 
     @Test fun inlineDefinitionFoldsAndSurvivesNavigation() {
@@ -320,6 +479,37 @@ class LookupTest {
         app.waitUntil(5_000) { app.onAllNodes(hasText(text, substring = true)).fetchSemanticsNodes().isNotEmpty() }
 
     @Test fun selectedText() = look(Intent.ACTION_PROCESS_TEXT, Intent.EXTRA_PROCESS_TEXT, "went") { waitFor("simple past of go") }
+
+    @Test fun selectedFocusedRedirectCanBeSavedWhileRecentIsPaused() {
+        val library = context.library
+        app.waitUntil(5_000) { library.ready }
+        val recording = app.runOnIdle { library.recordsRecent }
+        val saved = app.runOnIdle { library.isSaved("résumé") }
+        val baseSaved = app.runOnIdle { library.isSaved("resume") }
+        val recent = app.runOnIdle { library.recent.toList() }
+        try {
+            app.runOnIdle {
+                library.keepRecent(false)
+                library.setSaved("résumé", false)
+            }
+            look(Intent.ACTION_PROCESS_TEXT, Intent.EXTRA_PROCESS_TEXT, "résumé") {
+                waitFor("résumé: alternative spelling of resume")
+                app.onNodeWithText("resume").assertExists()
+                app.onNodeWithContentDescription("Highlight and save résumé").assertIsOff().performClick()
+                app.onNodeWithContentDescription("Remove highlight from résumé").assertIsOn()
+                app.runOnIdle {
+                    assertTrue(library.isSaved("résumé"))
+                    assertEquals(baseSaved, library.isSaved("resume"))
+                    assertEquals(recent, library.recent)
+                }
+            }
+        } finally {
+            app.runOnIdle {
+                if (library.isSaved("résumé") != saved) library.setSaved("résumé", saved)
+                library.keepRecent(recording)
+            }
+        }
+    }
 
     @Test fun turningThePhoneKeepsTheWord() {
         val intent = Intent(context, LookupActivity::class.java).setAction(Intent.ACTION_PROCESS_TEXT)

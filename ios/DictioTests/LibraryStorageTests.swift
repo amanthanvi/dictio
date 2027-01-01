@@ -27,6 +27,196 @@ struct LibraryStorageTests {
         #expect(library.storageIssue == nil)
     }
 
+    @Test func undoKeepsSavedOrderAcrossEditsAndReload() throws {
+        let folder = makeFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let app = Library(folder: folder)
+        for word in ["third", "second", "first"] { app.setSavedInBackground(word, true) }
+        let removal = try #require(app.removeSaved("second"))
+        #expect(!app.isSaved("second"))
+        #expect(app.removeSaved("second") == nil)
+        app.setSavedInBackground("new", true)
+        app.undo(removal)
+        #expect(app.saved == ["new", "first", "second", "third"])
+        #expect(app.isSaved("second"))
+        app.finishVisits()
+        #expect(Library(folder: folder).saved == app.saved)
+
+        let again = try #require(app.removeSaved("second"))
+        app.finishVisits()
+        let sheet = Library(folder: folder)
+        sheet.setSaved("second", true)
+        app.undo(again)
+        app.finishVisits()
+        #expect(app.saved == ["second", "new", "first", "third"])
+        #expect(Library(folder: folder).saved == app.saved)
+    }
+
+    @Test(arguments: [false, true])
+    func undoRestoresOnlyWordBetweenNewSaveAndImport(saveBeforeImport: Bool) async throws {
+        let folder = makeFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let app = Library(folder: folder)
+        app.setSavedInBackground("original", true)
+        let removal = try #require(app.removeSaved("original"))
+        if saveBeforeImport { app.setSavedInBackground("newest", true) }
+        _ = try await app.importSaved(data: Data("imported\n".utf8), kind: .plainText)
+        if !saveBeforeImport { app.setSavedInBackground("newest", true) }
+        app.undo(removal)
+
+        let expected = ["newest", "original", "imported"]
+        #expect(app.saved == expected)
+        await app.finishPendingWrites()
+        #expect(app.saved == expected)
+        #expect(Library(folder: folder).saved == expected)
+    }
+
+    @Test(arguments: [false, true])
+    func undoIgnoresReimportedPreviousNeighbor(otherWriter: Bool) async throws {
+        let folder = makeFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let app = Library(folder: folder)
+        _ = try await app.importSaved(data: Data("older\nneighbor\noriginal\n".utf8), kind: .plainText)
+        let removal = try #require(app.removeSaved("original"))
+        let writer = otherWriter ? Library(folder: folder) : app
+        writer.setSavedInBackground("neighbor", false)
+        if otherWriter { app.reload() }
+        _ = try await writer.importSaved(data: Data("imported\nneighbor\n".utf8), kind: .plainText)
+        if otherWriter { app.reload() }
+        app.setSavedInBackground("newest", true)
+        app.undo(removal)
+
+        let expected = ["newest", "older", "original", "imported", "neighbor"]
+        #expect(app.saved == expected)
+        await app.finishPendingWrites()
+        #expect(app.saved == expected)
+        #expect(Library(folder: folder).saved == expected)
+    }
+
+    @Test(arguments: [false, true])
+    func undoKeepsItsPlaceWhenBothNeighborsDisappear(otherWriter: Bool) async throws {
+        let folder = makeFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let app = Library(folder: folder)
+        _ = try await app.importSaved(data: Data("a\nb\nc\nd\ne\n".utf8), kind: .plainText)
+        let removal = try #require(app.removeSaved("c"))
+        let writer = otherWriter ? Library(folder: folder) : app
+        writer.setSavedInBackground("b", false)
+        writer.setSavedInBackground("d", false)
+        writer.setSavedInBackground("new", true)
+        _ = try await writer.importSaved(data: Data("added\n".utf8), kind: .plainText)
+        if otherWriter { app.reload() }
+        app.undo(removal)
+        let expected = ["new", "a", "c", "e", "added"]
+        #expect(app.saved == expected)
+        await app.finishPendingWrites()
+        #expect(Library(folder: folder).saved == expected)
+    }
+
+    @Test(arguments: [false, true], ["b", "d", "import"])
+    func undoKeepsItsPlaceWhenAnotherWriterMovesANeighbor(reload: Bool, move: String) async throws {
+        let folder = makeFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let app = Library(folder: folder)
+        _ = try await app.importSaved(data: Data("a\nb\nc\nd".utf8), kind: .plainText)
+        let removal = try #require(app.removeSaved("c"))
+        await app.finishPendingWrites()
+        let sheet = Library(folder: folder)
+        let expected: [String]
+        if move == "import" {
+            sheet.setSaved("b", false)
+            _ = try await sheet.importSaved(data: Data("b".utf8), kind: .plainText)
+            expected = ["a", "c", "d", "b"]
+        } else {
+            sheet.setSaved(move, false)
+            sheet.setSaved(move, true)
+            expected = move == "b" ? ["b", "a", "c", "d"] : ["d", "a", "b", "c"]
+        }
+        if reload { app.reload() }
+
+        app.undo(removal)
+        if reload { #expect(app.saved == expected) }
+        await app.finishPendingWrites()
+        #expect(app.saved == expected)
+        #expect(Library(folder: folder).saved == expected)
+    }
+
+    @Test(arguments: [false, true])
+    func adjacentRemovalsCanBeUndoneInEitherOrder(reverse: Bool) async throws {
+        let folder = makeFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let app = Library(folder: folder)
+        _ = try await app.importSaved(data: Data("a\nb\nc\n".utf8), kind: .plainText)
+        let first = try #require(app.removeSaved("a"))
+        let second = try #require(app.removeSaved("b"))
+        let third = try #require(app.removeSaved("c"))
+        for item in reverse ? [third, second, first] : [first, second, third] {
+            app.undo(item)
+        }
+        #expect(app.saved == ["a", "b", "c"])
+        await app.finishPendingWrites()
+        #expect(Library(folder: folder).saved == ["a", "b", "c"])
+    }
+
+    @Test(arguments: ["b", "d"])
+    func undoKeepsItsPlaceAfterANeighborRemovalRollsBack(_ neighbor: String) throws {
+        let folder = makeFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let fail = Mutex(false)
+        let store = LibraryStore(hooks: .init(beforeRename: { _ in
+            fail.withLock { $0 } ? ENOSPC : nil
+        }))
+        let app = Library(folder: folder, legacyFolder: nil, store: store)
+        let original = ["a", "b", "c", "d", "e"]
+        for word in original.reversed() { app.setSavedInBackground(word, true) }
+        let removal = try #require(app.removeSaved("c"))
+        app.finishVisits()
+        fail.withLock { $0 = true }
+        app.setSaved(neighbor, false)
+        #expect(app.saved == ["a", "b", "d", "e"])
+        #expect(app.storageIssue != nil)
+        fail.withLock { $0 = false }
+        app.undo(removal)
+        #expect(app.saved == original)
+        app.finishVisits()
+        #expect(Library(folder: folder).saved == original)
+    }
+
+    @Test func undoAfterReSavingTheOnlyNeighborKeepsTheNewSaveFirst() throws {
+        let folder = makeFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let app = Library(folder: folder)
+        app.setSaved("neighbor", true)
+        app.setSaved("original", true)
+        let removal = try #require(app.removeSaved("original"))
+        app.finishVisits()
+        app.setSavedInBackground("neighbor", false)
+        app.setSavedInBackground("neighbor", true)
+        app.undo(removal)
+        #expect(app.saved == ["neighbor", "original"])
+        app.finishVisits()
+        #expect(Library(folder: folder).saved == app.saved)
+        #expect(app.saved == ["neighbor", "original"])
+    }
+
+    @Test func undoRebasesOnAnotherWritersPrepend() async throws {
+        let folder = makeFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let app = Library(folder: folder)
+        app.setSaved("original", true)
+        let removal = try #require(app.removeSaved("original"))
+        _ = try await app.importSaved(data: Data("imported\n".utf8), kind: .plainText)
+        app.setSaved("newest", true)
+        Library(folder: folder).setSaved("other window", true)
+
+        app.undo(removal)
+        #expect(app.saved == ["newest", "original", "imported"])
+        await app.finishPendingWrites()
+        let expected = ["other window", "newest", "original", "imported"]
+        #expect(app.saved == expected)
+        #expect(Library(folder: folder).saved == expected)
+    }
+
     @Test func corruptSavedFileIsPreservedAndBlocksSilentOverwrite() throws {
         let folder = makeFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -161,6 +351,40 @@ struct LibraryStorageTests {
         library.setSaved("gamma", true)
         #expect(library.saved == ["beta", "alpha"])
         #expect(try Data(contentsOf: savedFile) == Data("broken".utf8))
+    }
+
+    @Test func blockedRemoveAndUndoReportAfterDismissalAndKeepUndo() throws {
+        let folder = makeFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let app = Library(folder: folder)
+        app.setSaved("a", true)
+        app.setSaved("b", true)
+        let removal = try #require(app.removeSaved("b"))
+        app.finishVisits()
+        let file = folder.appendingPathComponent("saved.json")
+        let original = try Data(contentsOf: file)
+        let damaged = Data("broken".utf8)
+        try damaged.write(to: file, options: .atomic)
+        app.reload()
+        #expect(app.storageIssue != nil)
+
+        app.storageIssue = nil
+        #expect(app.removeSaved("a") == nil)
+        app.finishVisits()
+        #expect(app.storageIssue != nil)
+        app.storageIssue = nil
+        #expect(!app.undo(removal))
+        #expect(app.storageIssue != nil)
+        #expect(app.saved == ["a"])
+        #expect(try Data(contentsOf: file) == damaged)
+
+        // Once the file is readable again, the same Undo works on its own.
+        app.storageIssue = nil
+        try original.write(to: file, options: .atomic)
+        #expect(app.undo(removal))
+        #expect(app.storageIssue == nil)
+        app.finishVisits()
+        #expect(Library(folder: folder).saved == ["b", "a"])
     }
 
     @Test func readIOFailureRecoversCleanlyOnReload() {

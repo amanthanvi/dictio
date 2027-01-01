@@ -7,16 +7,18 @@ import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import java.io.File
+import java.lang.ref.WeakReference
 import java.util.concurrent.CompletableFuture
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.future.asDeferred
 import kotlinx.coroutines.withContext
 
 /**
  * Saved and recent words, newest first, in two local durable files. Only `saved.json` is part of
  * the owner's backup, see `res/xml/data_extraction_rules.xml`.
  *
- * State reads are observable from Compose. Writes run serially off the main thread with atomic
- * replacement, fsync, last-known-good backups, generation ordering, and rollback on failure.
+ * State reads are observable from Compose. Each file has a serial background worker with
+ * atomic replacement, fsync, last-known-good backups, generation ordering and rollback.
  */
 class Library internal constructor(
     private val store: LibraryStore,
@@ -24,45 +26,52 @@ class Library internal constructor(
 ) {
     constructor(folder: File, loadInBackground: Boolean = false) : this(FileLibraryStore(folder), loadInBackground)
 
-    private enum class IssueSource {
-        Startup,
-        SavedWrite,
-        RecentWrite,
-    }
-
     private val stateLock = Any()
-    private val savedWrites = LibraryWriteQueue.Stream {
+    private val savedWrites = LibraryWriteQueue.saved.Stream {
         synchronized(stateLock) {
             savedBlockReason = ISSUE_SAVED_STALE
-            reportIssueLocked(ISSUE_SAVED_STALE, IssueSource.SavedWrite)
+            reportIssueLocked(ISSUE_SAVED_STALE)
         }
     }
-    private val recentWrites = LibraryWriteQueue.Stream {
+    private val recentWrites = LibraryWriteQueue.recent.Stream {
         synchronized(stateLock) {
             recentBlockReason = ISSUE_RECENT_STALE
-            recordsRecent = false
-            reportIssueLocked(ISSUE_RECENT_STALE, IssueSource.RecentWrite)
+            history = history.copy(paused = true)
+            reportIssueLocked(ISSUE_RECENT_STALE)
         }
     }
 
-    var saved by mutableStateOf(emptyList<String>(), referentialEqualityPolicy())
-        private set
-    var recent by mutableStateOf(emptyList<String>())
-        private set
-    var recordsRecent by mutableStateOf(false)
-        private set
+    private var savedWords by mutableStateOf(emptyList<String>(), referentialEqualityPolicy())
+    private var history by mutableStateOf(RecentSnapshot(paused = true))
 
-    private var storageIssueState by mutableStateOf<String?>(null)
+    // Each file can accept and persist edits as soon as it loads. Keep both
+    // shelves hidden until their initial edits are applied in full.
+    val saved: List<String> get() = if (ready) savedWords else emptyList()
+    val recent: List<String> get() = if (ready) history.words else emptyList()
+    val recordsRecent: Boolean get() = ready && !history.paused
 
-    /** Sanitized storage status or failure notice observable by the UI; assign `null` to dismiss. */
-    var storageIssue: String?
-        get() = storageIssueState
-        set(value) {
+    // One banner at a time. A newer failure can cover an earlier one without
+    // dismissing it. Each distinct notice has at most one pending copy.
+    private var storageIssues by mutableStateOf(emptyList<StorageNotice>())
+    internal val storageNotice get() = storageIssues.firstOrNull()
+
+    // A callback can arrive after another failure, even one with identical text.
+    internal inner class StorageNotice(val message: String) {
+        fun dismiss() {
             synchronized(stateLock) {
-                Snapshot.withMutableSnapshot {
-                    storageIssueState = value
-                }
-                if (value == null) issueSource = null
+                if (this !in storageIssues) return
+                if (message == ISSUE_RECENT_WRITE_FAILED) recentFailure = null
+                Snapshot.withMutableSnapshot { storageIssues = storageIssues - this@StorageNotice }
+            }
+        }
+    }
+
+    var storageIssue: String?
+        get() = storageNotice?.message
+        set(value) {
+            if (value == null) storageNotice?.dismiss()
+            else synchronized(stateLock) {
+                Snapshot.withMutableSnapshot { reportIssueLocked(value) }
             }
         }
 
@@ -71,141 +80,222 @@ class Library internal constructor(
     // membership and the ordered list in the same Compose snapshot.
     private var savedIndex by mutableStateOf<Set<String>>(emptySet(), referentialEqualityPolicy())
     private val edits = mutableStateMapOf<String, Boolean>()
-    private var deferred: MutableList<() -> Unit>? = mutableListOf()
+    private var deferredSaved: MutableList<() -> Unit>? = mutableListOf()
+    private var deferredRecent: MutableList<() -> Unit>? = mutableListOf()
+    private var savedLoad: CompletableFuture<Unit>? = null
+    private var recentLoad: CompletableFuture<Unit>? = null
+    private var savedEdit: CompletableFuture<Boolean>? = null
+    private var recentEdit: CompletableFuture<Boolean>? = null
     var ready by mutableStateOf(false)
         private set
 
     private var durableSaved: List<String> = emptyList()
+    private var undoGaps = emptyList<UndoGap>()
+    private var durableUndoGaps = emptyList<UndoGap>()
     private var durableRecent: RecentSnapshot = RecentSnapshot()
     private var savedGeneration: Long = 0L
     private var durableSavedGeneration: Long = 0L
     private var recentGeneration: Long = 0L
     private var durableRecentGeneration: Long = 0L
-    private var savedBlockReason: String? = null
+    private var savedBlockReason by mutableStateOf<String?>(null)
     private var recentBlockReason: String? = null
-    private var issueSource: IssueSource? = null
+
+    private var savedStartupIssue: String? = null
+    private var recentStartupIssue: String? = null
 
     init {
         if (loadInBackground) {
-            LibraryWriteQueue.initialize { load() }
+            recentLoad = LibraryWriteQueue.recent.initialize(::loadRecent)
+            savedLoad = LibraryWriteQueue.saved.initialize(::loadSaved)
         } else {
             flushPendingWrites()
-            load()
+            loadRecent()
+            loadSaved()
         }
     }
 
-    private fun load() {
-        val savedLoad = store.loadSaved()
-        val recentLoad = store.loadRecent()
-        val words = when (savedLoad) {
-            is StoreLoadResult.Loaded -> savedLoad.value
-            is StoreLoadResult.Recovered -> savedLoad.value
-            is StoreLoadResult.IoError -> savedLoad.fallbackValue.orEmpty()
+    private fun loadSaved() {
+        val result = store.loadSaved()
+        val words = when (result) {
+            is StoreLoadResult.Loaded -> result.value
+            is StoreLoadResult.Recovered -> result.value
+            is StoreLoadResult.IoError -> result.fallbackValue.orEmpty()
             else -> emptyList()
-        }
-        // An unreadable primary can be newer than its mirror. Never infer
-        // a recording preference or display old history from that mirror.
-        val history = when (recentLoad) {
-            is StoreLoadResult.Loaded -> recentLoad.value
-            is StoreLoadResult.Recovered -> recentLoad.value
-            StoreLoadResult.Absent -> RecentSnapshot()
-            else -> RecentSnapshot(paused = true)
         }
         val index = words.toHashSet()
         synchronized(stateLock) {
             durableSaved = words
-            durableRecent = history
-            savedBlockReason = when (savedLoad) {
+            savedBlockReason = when (result) {
                 StoreLoadResult.Corrupted -> ISSUE_SAVED_CORRUPT
                 is StoreLoadResult.IoError -> ISSUE_SAVED_IO
                 else -> null
             }
-            recentBlockReason = when (recentLoad) {
+            savedStartupIssue = savedBlockReason ?: (result as? StoreLoadResult.Recovered)?.let {
+                if (it.primaryWasCorrupt) ISSUE_SAVED_RECOVERED_CORRUPT else ISSUE_SAVED_RECOVERED_BACKUP
+            }
+            if (result.needsSeed()) {
+                savedWrites.enqueue(0L, { store.writeSaved(words) }, {}, { false })
+            }
+            val waiting = deferredSaved
+            deferredSaved = null
+            Snapshot.withMutableSnapshot {
+                savedWords = words
+                savedIndex = index
+                waiting?.forEach { it() }
+                publishIfReadyLocked()
+            }
+        }
+    }
+
+    private fun loadRecent() {
+        val result = store.loadRecent()
+        // An unreadable primary can be newer than its mirror. Never infer
+        // a recording preference or display old history from that mirror.
+        val initial = when (result) {
+            is StoreLoadResult.Loaded -> result.value
+            is StoreLoadResult.Recovered -> result.value
+            StoreLoadResult.Absent -> RecentSnapshot()
+            else -> RecentSnapshot(paused = true)
+        }
+        synchronized(stateLock) {
+            durableRecent = initial
+            recentBlockReason = when (result) {
                 StoreLoadResult.Corrupted -> ISSUE_RECENT_CORRUPT
                 is StoreLoadResult.IoError -> ISSUE_RECENT_IO
                 else -> null
             }
-            val startupIssue = combineStartupIssues(
-                savedBlockReason ?: (savedLoad as? StoreLoadResult.Recovered<*>)?.let {
-                    if (it.primaryWasCorrupt) ISSUE_SAVED_RECOVERED_CORRUPT else ISSUE_SAVED_RECOVERED_BACKUP
-                },
-                recentBlockReason ?: (recentLoad as? StoreLoadResult.Recovered<*>)?.let {
-                    if (it.primaryWasCorrupt) ISSUE_RECENT_RECOVERED_CORRUPT else ISSUE_RECENT_RECOVERED_BACKUP
-                },
-            )
-            seedBackups(savedLoad.needsSeed(), recentLoad.needsSeed())
-            val waiting = deferred
-            deferred = null
-            // Publish one coherent snapshot, even if Clear or Pause was
-            // requested while the disk read was in progress.
+            recentStartupIssue = recentBlockReason ?: (result as? StoreLoadResult.Recovered)?.let {
+                if (it.primaryWasCorrupt) ISSUE_RECENT_RECOVERED_CORRUPT else ISSUE_RECENT_RECOVERED_BACKUP
+            }
+            if (result.needsSeed()) {
+                recentWrites.enqueue(0L, { store.writeRecent(initial) }, {}, { false })
+            }
+            val waiting = deferredRecent
+            deferredRecent = null
             Snapshot.withMutableSnapshot {
-                saved = words
-                savedIndex = index
-                recent = history.words
-                recordsRecent = !history.paused
-                if (startupIssue != null) {
-                    storageIssueState = startupIssue
-                    issueSource = IssueSource.Startup
-                }
+                history = initial
                 waiting?.forEach { it() }
-                ready = true
+                publishIfReadyLocked()
             }
         }
+    }
+
+    private fun publishIfReadyLocked() {
+        if (deferredSaved != null || deferredRecent != null) return
+        // A write may already have failed while the other shelf was loading.
+        storageIssues = storageIssues + listOfNotNull(savedStartupIssue, recentStartupIssue).map(::StorageNotice)
+        ready = true
     }
 
     private fun StoreLoadResult<*>.needsSeed(): Boolean =
         this is StoreLoadResult.Loaded && (migratedFromLegacy || needsBackupSeed)
 
-    private fun seedBackups(shouldSeedSaved: Boolean, shouldSeedRecent: Boolean) {
-        if (shouldSeedSaved) {
-            val seed = durableSaved
-            savedWrites.enqueue(
-                generation = 0L,
-                perform = { store.writeSaved(seed) },
-                onSuccess = {},
-                onFailure = { false },
-            )
-        }
-        if (shouldSeedRecent) {
-            val seed = durableRecent
-            recentWrites.enqueue(
-                generation = 0L,
-                perform = { store.writeRecent(seed) },
-                onSuccess = {},
-                onFailure = { false },
-            )
+    internal val canExportSaved: Boolean
+        get() = ready && savedBlockReason == null && savedWords.isNotEmpty()
+
+    internal suspend fun savedForExport(): List<String>? {
+        // A restored picker can return before startup. Recent is independent and
+        // need not finish loading before we can export the saved shelf.
+        savedLoad?.asDeferred()?.await()
+        return synchronized(stateLock) {
+            if (deferredSaved != null || savedBlockReason != null) null else savedWords.takeIf { it.isNotEmpty() }
         }
     }
 
-    internal fun isSaved(word: String): Boolean = edits[word] ?: (word in savedIndex)
+    internal fun isSaved(word: String): Boolean = ready && containsSaved(word)
+
+    private fun containsSaved(word: String): Boolean = edits[word] ?: (word in savedIndex)
+
+    private fun canEditSavedLocked(): Boolean {
+        val reason = savedBlockReason ?: return true
+        reportIssueLocked(reason)
+        return false
+    }
 
     fun setSaved(word: String, on: Boolean) {
-        val generation: Long
-        val next: List<String>
         synchronized(stateLock) {
-            deferred?.let {
+            deferredSaved?.let {
                 it.add { setSaved(word, on) }
                 return
             }
-            savedBlockReason?.let {
-                reportIssueLocked(it, IssueSource.SavedWrite)
-                return
-            }
-            val alreadySaved = isSaved(word)
-            if (on && saved.firstOrNull() == word) return
+            if (!canEditSavedLocked()) return
+            val alreadySaved = containsSaved(word)
+            if (on && savedWords.firstOrNull() == word) return
             if (!on && !alreadySaved) return
-            next = buildList(saved.size + 1) {
+            editSavedLocked(word, on) {
                 if (on) add(word)
-                if (alreadySaved) saved.filterNotTo(this) { it == word } else addAll(saved)
+                if (alreadySaved) {
+                    savedWords.forEachIndexed { index, saved ->
+                        if (saved == word) trackRemovalLocked(index) else add(saved)
+                    }
+                } else {
+                    addAll(savedWords)
+                }
+                if (on) trackInsertionLocked()
             }
-            savedGeneration++
-            generation = savedGeneration
-            Snapshot.withMutableSnapshot {
-                saved = next
-                if (on == (word in savedIndex)) edits.remove(word) else edits[word] = on
-            }
-            enqueueSavedWrite(generation, next, waiter = null)
         }
+    }
+
+    // Track one position per live Undo action, in shelf order. Appends always
+    // follow these gaps, even when reimporting a former neighbor. Replace the
+    // small list on edits so each queued write can roll back its positions.
+    private data class UndoGap(val removal: WeakReference<SavedRemoval>, val index: Int)
+
+    private fun trackRemovalLocked(index: Int, removal: SavedRemoval? = null) {
+        if (undoGaps.isEmpty() && removal == null) return
+        val gaps = undoGaps.filterTo(ArrayList()) { it.removal.get() != null }
+        val after = gaps.indexOfLast { it.index <= index } + 1
+        for (i in after until gaps.size) gaps[i] = gaps[i].copy(index = gaps[i].index - 1)
+        if (removal != null) gaps.add(after, UndoGap(WeakReference(removal), index))
+        undoGaps = gaps
+    }
+
+    private fun trackInsertionLocked(undo: SavedRemoval? = null): Int {
+        if (undoGaps.isEmpty() && undo == null) return 0
+        val gaps = undoGaps.filterTo(ArrayList()) { it.removal.get() != null }
+        val after = if (undo == null) 0 else gaps.indexOfFirst { it.removal.get() === undo }
+        if (after < 0) return -1
+        val index = if (undo == null) 0 else gaps.removeAt(after).index
+        for (i in after until gaps.size) gaps[i] = gaps[i].copy(index = gaps[i].index + 1)
+        undoGaps = gaps
+        return index
+    }
+
+    internal inner class SavedRemoval(val word: String) {
+        fun undo() {
+            synchronized(stateLock) {
+                if (containsSaved(word) || !canEditSavedLocked()) return
+                val position = trackInsertionLocked(this)
+                if (position < 0) return
+                editSavedLocked(word, true) {
+                    addAll(savedWords)
+                    add(position, this@SavedRemoval.word)
+                }
+            }
+        }
+    }
+
+    internal fun removeSaved(word: String): SavedRemoval? = synchronized(stateLock) {
+        if (!ready || !canEditSavedLocked()) return null
+        val index = savedWords.indexOf(word)
+        if (index < 0) return null
+        val removal = SavedRemoval(word)
+        editSavedLocked(word, false) {
+            trackRemovalLocked(index, removal)
+            addAll(savedWords)
+            removeAt(index)
+        }
+        removal
+    }
+
+    private inline fun editSavedLocked(word: String, on: Boolean, edit: MutableList<String>.() -> Unit) {
+        val next = buildList(savedWords.size + 1, edit)
+        val generation = ++savedGeneration
+        Snapshot.withMutableSnapshot {
+            savedWords = next
+            if (on == (word in savedIndex)) edits.remove(word) else edits[word] = on
+        }
+        if (generation == savedGeneration) enqueueSavedWrite(generation, next, waiter = null)
     }
 
     /**
@@ -221,12 +311,16 @@ class Library internal constructor(
         incoming: List<String>,
         lookupRows: ((List<String>) -> List<Hit>)? = null,
     ): SavedImportResult {
-        if (!ready) flushPendingWrites()
+        try {
+            savedLoad?.get()
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
         if (Thread.currentThread().isInterrupted) return SavedImportResult.Failed(ISSUE_SAVED_WRITE_FAILED)
         synchronized(stateLock) {
-            if (deferred != null) return SavedImportResult.Failed(ISSUE_SAVED_WRITE_FAILED)
+            if (deferredSaved != null) return SavedImportResult.Failed(ISSUE_SAVED_WRITE_FAILED)
             savedBlockReason?.let {
-                reportIssueLocked(it, IssueSource.SavedWrite)
+                reportIssueLocked(it)
                 return SavedImportResult.Failed(it)
             }
         }
@@ -251,7 +345,7 @@ class Library internal constructor(
             }
             if (plan.addedWords.isNotEmpty()) {
                 Snapshot.withMutableSnapshot {
-                    saved = plan.merged
+                    savedWords = plan.merged
                     savedIndex = index
                     edits.clear()
                 }
@@ -267,7 +361,7 @@ class Library internal constructor(
         }
 
         repeat(3) {
-            val (base, generation) = synchronized(stateLock) { saved to savedGeneration }
+            val (base, generation) = synchronized(stateLock) { savedWords to savedGeneration }
             val (plan, index) = indexedSavedMerge(base, input)
             synchronized(stateLock) {
                 if (generation == savedGeneration) return apply(plan, index)
@@ -276,99 +370,42 @@ class Library internal constructor(
         // Guarantee progress after repeated concurrent edits. The incoming
         // collection has already been copied outside the lock.
         return synchronized(stateLock) {
-            val (plan, index) = indexedSavedMerge(saved, input)
+            val (plan, index) = indexedSavedMerge(savedWords, input)
             apply(plan, index)
         }
     }
 
-    fun record(word: String) {
-        val generation: Long
-        val snapshot: RecentSnapshot
-        synchronized(stateLock) {
-            deferred?.let {
-                it.add { record(word) }
-                return
-            }
-            if (recentBlockReason != null) return
-            if (!recordsRecent || recent.firstOrNull() == word) return
-            val next = (listOf(word) + (recent - word)).take(RECENT_LIMIT)
-            snapshot = RecentSnapshot(next, paused = !recordsRecent)
-            recentGeneration++
-            generation = recentGeneration
-            Snapshot.withMutableSnapshot {
-                recent = next
-            }
-            enqueueRecentWrite(generation, snapshot)
-        }
+    fun record(word: String) = updateRecent(reportBlocked = false) {
+        if (paused || words.firstOrNull() == word) this
+        else copy(words = (listOf(word) + (words - word)).take(RECENT_LIMIT))
     }
 
-    fun removeRecent(word: String) {
-        val generation: Long
-        val snapshot: RecentSnapshot
+    fun removeRecent(word: String) = updateRecent { copy(words = words - word) }
+
+    fun clearRecent() = updateRecent { copy(words = emptyList()) }
+
+    fun keepRecent(on: Boolean) = updateRecent { copy(paused = !on) }
+
+    private fun updateRecent(
+        reportBlocked: Boolean = true,
+        update: RecentSnapshot.() -> RecentSnapshot,
+    ) {
         synchronized(stateLock) {
-            deferred?.let {
-                it.add { removeRecent(word) }
+            deferredRecent?.let {
+                it.add { updateRecent(reportBlocked, update) }
                 return
             }
             recentBlockReason?.let {
-                reportIssueLocked(it, IssueSource.RecentWrite)
+                if (reportBlocked) reportIssueLocked(it)
                 return
             }
-            val next = recent - word
-            if (next.size == recent.size) return
-            snapshot = RecentSnapshot(next, paused = !recordsRecent)
-            recentGeneration++
-            generation = recentGeneration
-            Snapshot.withMutableSnapshot {
-                recent = next
-            }
-            enqueueRecentWrite(generation, snapshot)
-        }
-    }
-
-    fun clearRecent() {
-        val generation: Long
-        val snapshot: RecentSnapshot
-        synchronized(stateLock) {
-            deferred?.let {
-                it.add { clearRecent() }
-                return
-            }
-            recentBlockReason?.let {
-                reportIssueLocked(it, IssueSource.RecentWrite)
-                return
-            }
-            if (recent.isEmpty()) return
-            snapshot = RecentSnapshot(emptyList(), paused = !recordsRecent)
-            recentGeneration++
-            generation = recentGeneration
-            Snapshot.withMutableSnapshot {
-                recent = emptyList()
-            }
-            enqueueRecentWrite(generation, snapshot)
-        }
-    }
-
-    fun keepRecent(on: Boolean) {
-        val generation: Long
-        val snapshot: RecentSnapshot
-        synchronized(stateLock) {
-            deferred?.let {
-                it.add { keepRecent(on) }
-                return
-            }
-            recentBlockReason?.let {
-                reportIssueLocked(it, IssueSource.RecentWrite)
-                return
-            }
-            if (recordsRecent == on) return
-            snapshot = RecentSnapshot(recent, paused = !on)
-            recentGeneration++
-            generation = recentGeneration
-            Snapshot.withMutableSnapshot {
-                recordsRecent = on
-            }
-            enqueueRecentWrite(generation, snapshot)
+            val next = history.update()
+            if (next == history) return
+            val generation = ++recentGeneration
+            // A visit to a full list drops the oldest word too, but keeps the size.
+            if (next.words.size < history.words.size) removing = removing + (history.words - next.words.toSet())
+            Snapshot.withMutableSnapshot { history = next }
+            if (generation == recentGeneration) enqueueRecentWrite(generation, next)
         }
     }
 
@@ -377,20 +414,27 @@ class Library internal constructor(
         snapshot: List<String>,
         waiter: CompletableFuture<Boolean>?,
     ) {
-        savedWrites.enqueue(
+        // A save or import supersedes an older removal of the same word.
+        // Keep this with the snapshot so a failed write can restore the gap.
+        if (undoGaps.isNotEmpty()) {
+            undoGaps = undoGaps.filter { gap ->
+                val word = gap.removal.get()?.word
+                word != null && !containsSaved(word)
+            }
+        }
+        val gaps = undoGaps
+        val completion = savedWrites.enqueue(
             generation = generation,
             perform = { store.writeSaved(snapshot) },
             onSuccess = {
                 synchronized(stateLock) {
                     if (generation > durableSavedGeneration) {
                         durableSaved = snapshot
+                        durableUndoGaps = gaps
                         durableSavedGeneration = generation
                     }
-                    if (issueSource == IssueSource.SavedWrite && generation == savedGeneration && savedBlockReason == null) {
-                        Snapshot.withMutableSnapshot {
-                            storageIssueState = null
-                        }
-                        issueSource = null
+                    if (generation == savedGeneration) {
+                        clearWriteIssueLocked(ISSUE_SAVED_WRITE_FAILED)
                     }
                 }
             },
@@ -404,48 +448,74 @@ class Library internal constructor(
                     if (savedGeneration != generation) return@failed false
                     savedGeneration++
                     durableSavedGeneration = savedGeneration
-                    issueSource = IssueSource.SavedWrite
+                    undoGaps = durableUndoGaps
                     Snapshot.withMutableSnapshot {
-                        saved = rollback
+                        savedWords = rollback
                         savedIndex = index
                         edits.clear()
-                        storageIssueState = ISSUE_SAVED_WRITE_FAILED
+                        reportIssueLocked(ISSUE_SAVED_WRITE_FAILED)
                     }
                     true
                 }
             },
             waiter = waiter,
         )
+        // Imports already wait for durability on their background caller.
+        if (waiter == null) savedEdit = completion
+    }
+
+    // What the reader asked for and didn't get. An automatic visit that
+    // succeeds later must not hide that a pause or removal is still undone.
+    private var recentFailure: RecentFailure? = null
+    private var removing = emptySet<String>()
+
+    private class RecentFailure {
+        private var paused: Boolean? = null
+        private val removed = mutableSetOf<String>()
+        val resolved get() = paused == null && removed.isEmpty()
+
+        // Several edits can roll back together.
+        fun include(before: RecentSnapshot, attempted: RecentSnapshot, removing: Set<String>) {
+            if (before.paused != attempted.paused) paused = attempted.paused
+            // A removal can already be on disk when a later visit fails.
+            removed += before.words.filter { it in removing && it !in attempted.words }
+        }
+
+        fun persisted(written: RecentSnapshot) {
+            if (written.paused == paused) paused = null
+            removed.retainAll(written.words.toSet())
+        }
     }
 
     private fun enqueueRecentWrite(generation: Long, snapshot: RecentSnapshot) {
-        recentWrites.enqueue(
+        recentEdit = recentWrites.enqueue(
             generation = generation,
             perform = { store.writeRecent(snapshot) },
             onSuccess = {
                 synchronized(stateLock) {
                     if (generation > durableRecentGeneration) {
+                        recentFailure?.persisted(snapshot)
                         durableRecent = snapshot
                         durableRecentGeneration = generation
                     }
-                    if (issueSource == IssueSource.RecentWrite && generation == recentGeneration && recentBlockReason == null) {
-                        Snapshot.withMutableSnapshot {
-                            storageIssueState = null
-                        }
-                        issueSource = null
+                    if (generation == recentGeneration) {
+                        removing = emptySet()
+                        if (recentFailure?.resolved != false) clearWriteIssueLocked(ISSUE_RECENT_WRITE_FAILED)
                     }
                 }
             },
             onFailure = {
                 synchronized(stateLock) {
                     if (recentGeneration != generation) return@synchronized false
+                    recentFailure = (recentFailure ?: RecentFailure()).apply {
+                        include(durableRecent, snapshot, removing)
+                    }
+                    removing = emptySet()
                     recentGeneration++
                     durableRecentGeneration = recentGeneration
-                    issueSource = IssueSource.RecentWrite
                     Snapshot.withMutableSnapshot {
-                        recent = durableRecent.words
-                        recordsRecent = !durableRecent.paused
-                        storageIssueState = ISSUE_RECENT_WRITE_FAILED
+                        history = durableRecent
+                        reportIssueLocked(ISSUE_RECENT_WRITE_FAILED)
                     }
                     true
                 }
@@ -453,19 +523,25 @@ class Library internal constructor(
         )
     }
 
-    private fun reportIssueLocked(message: String, source: IssueSource) {
-        issueSource = source
-        storageIssueState = message
+    private fun reportIssueLocked(message: String) {
+        // A blocked edit can surface a read error before both shelves load.
+        // Do not present it a second time at startup, even if dismissed early.
+        if (message == savedStartupIssue) savedStartupIssue = null
+        if (message == recentStartupIssue) recentStartupIssue = null
+        storageIssues = listOf(StorageNotice(message)) + storageIssues.filterNot { it.message == message }
     }
 
-    // Leaving a read-only screen during startup should never wait for a
-    // large import to be decoded. A deferred mutation still needs a fence.
+    private fun clearWriteIssueLocked(message: String) {
+        storageIssues.firstOrNull { it.message == message }?.dismiss()
+    }
+
+    // Only wait for a read if a user edit depends on it. Replay may drop
+    // a visit (paused), or enqueue a write that must also finish before stop.
     fun finishChanges() {
-        val needsFlush = synchronized(stateLock) {
-            !deferred.isNullOrEmpty() || savedGeneration != durableSavedGeneration ||
-                recentGeneration != durableRecentGeneration
-        }
-        if (needsFlush) flushPendingWrites()
+        if (synchronized(stateLock) { !deferredRecent.isNullOrEmpty() }) recentLoad?.join()
+        if (synchronized(stateLock) { !deferredSaved.isNullOrEmpty() }) savedLoad?.join()
+        synchronized(stateLock) { recentEdit }?.join()
+        synchronized(stateLock) { savedEdit }?.join()
     }
 
     companion object {
@@ -497,16 +573,10 @@ class Library internal constructor(
         private const val ISSUE_RECENT_STALE =
             "Recent words may be out of date. History is paused until you restart Dictio."
 
-        private fun combineStartupIssues(savedIssue: String?, recentIssue: String?): String? =
-            when {
-                savedIssue != null && recentIssue != null -> "$savedIssue $recentIssue"
-                savedIssue != null -> savedIssue
-                else -> recentIssue
-            }
-
-        // Wait for all queued writes and rollback callbacks to finish before reopening or leaving.
+        // Wait for all queued writes and rollback callbacks to finish before reopening.
         internal fun flushPendingWrites() {
-            LibraryWriteQueue.flush()
+            LibraryWriteQueue.recent.flush()
+            LibraryWriteQueue.saved.flush()
         }
     }
 }

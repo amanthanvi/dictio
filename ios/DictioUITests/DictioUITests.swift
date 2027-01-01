@@ -229,7 +229,7 @@ final class DictioUITests: XCTestCase {
     func testInlineLookupFoldsAndSurvivesOpeningTheWord() {
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 20))
         app.typeText("serene\n")
-        let meaning = app.scrollViews.staticTexts["Calm, peaceful, unruffled."].firstMatch
+        let meaning = self.meaning("Calm, peaceful, unruffled.")
         XCTAssertTrue(meaning.waitForExistence(timeout: 10))
         // Tap the first word of this known, single-line definition.
         let firstWord = meaning.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.5))
@@ -257,7 +257,7 @@ final class DictioUITests: XCTestCase {
         defer { device.orientation = original }
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 15))
         app.typeText("serene\n")
-        let meaning = app.scrollViews.staticTexts["Calm, peaceful, unruffled."].firstMatch
+        let meaning = self.meaning("Calm, peaceful, unruffled.")
         XCTAssertTrue(meaning.waitForExistence(timeout: 5))
         meaning.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.5)).tap()
         app.buttons["Collapse definition"].tap()
@@ -314,7 +314,7 @@ final class DictioUITests: XCTestCase {
         if field.waitForExistence(timeout: 3) {
             try XCTSkipIf(field.frame.midY > app.frame.midY / 2, "Needs a wide landscape layout")
         }
-        let meaning = app.scrollViews.staticTexts["Calm, peaceful, unruffled."].firstMatch
+        let meaning = self.meaning("Calm, peaceful, unruffled.")
         XCTAssertTrue(meaning.waitForExistence(timeout: 5))
         meaning.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.5)).tap()
         let open = app.buttons["Open calm"]
@@ -342,7 +342,7 @@ final class DictioUITests: XCTestCase {
         if field.waitForExistence(timeout: 3) {
             try XCTSkipIf(field.frame.midY > app.frame.midY / 2, "Needs a wide landscape layout")
         }
-        let meaning = app.scrollViews.staticTexts["Calm, peaceful, unruffled."].firstMatch
+        let meaning = self.meaning("Calm, peaceful, unruffled.")
         XCTAssertTrue(meaning.waitForExistence(timeout: 5))
         meaning.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.5)).tap()
         let open = app.buttons["Open calm"]
@@ -387,6 +387,23 @@ final class DictioUITests: XCTestCase {
         XCTAssertEqual(app.searchFields.firstMatch.value as? String, "s")
     }
 
+    func testSpellingSuggestionKeepsTheTypedWordAndItsOwnSaveButton() {
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 20))
+        app.typeText("acommodate")
+        let suggestion = app.buttons.containing(NSPredicate(
+            format: "label BEGINSWITH 'Did you mean' AND label CONTAINS 'accommodate, verb'"
+        )).firstMatch
+        XCTAssertTrue(suggestion.waitForExistence(timeout: 5))
+        let save = app.buttons["Highlight and save accommodate"].firstMatch
+        XCTAssertTrue(save.isHittable)
+        save.tap()
+        XCTAssertTrue(app.buttons["Remove highlight from accommodate"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.searchFields.firstMatch.value as? String, "acommodate")
+        XCTAssertTrue(suggestion.isHittable)
+        suggestion.tap()
+        XCTAssertTrue(app.scrollViews.staticTexts["accommodate"].firstMatch.waitForExistence(timeout: 5))
+    }
+
     func testTheBestMatchIsInFullView() {
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 20))
         for (letters, word) in [("run", "run, "), ("ning", "running, "), (" water", "running water, ")] {
@@ -419,7 +436,98 @@ final class DictioUITests: XCTestCase {
         app.navigationBars.buttons["Back"].firstMatch.tap()
         XCTAssertTrue(related.waitForExistence(timeout: 5))
         XCTAssertTrue(revealed.isHittable)
-        XCTAssertTrue(app.staticTexts["Calm, peaceful, unruffled."].firstMatch.isHittable)
+        XCTAssertTrue(meaning("Calm, peaceful, unruffled.").isHittable)
+    }
+
+    func testAccentedSpellingIsSavedAndReopensAsItself() {
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 20))
+        // Follow a link to the accented word, so nothing has to type an accent.
+        app.typeText("curriculum vitae\n")
+        let link = app.buttons["Similar: résumé"].firstMatch
+        XCTAssertTrue(link.waitForExistence(timeout: 10))
+        link.tap()
+        let save = app.buttons["Highlight and save résumé"].firstMatch
+        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.scrollViews.staticTexts["resume"].firstMatch.exists)
+        save.tap()
+        let remove = app.buttons["Remove highlight from résumé"].firstMatch
+        XCTAssertTrue(remove.waitForExistence(timeout: 5))
+        XCTAssertTrue(remove.isSelected)
+        if app.searchFields.firstMatch.exists {
+            app.buttons["Clear text"].tap()
+        } else {
+            app.buttons["New search"].tap()
+        }
+        let row = app.buttons.containing(NSPredicate(format: "label BEGINSWITH %@", "résumé, alternative spelling of resume")).firstMatch
+        let base = app.buttons.containing(NSPredicate(format: "label BEGINSWITH %@", "resume,")).firstMatch
+        for shelf in ["Recent", "Saved"] {
+            XCTAssertTrue(app.buttons[shelf].waitForExistence(timeout: 5))
+            app.buttons[shelf].tap()
+            XCTAssertTrue(row.waitForExistence(timeout: 5), shelf)
+            XCTAssertFalse(base.exists, shelf)
+        }
+        row.tap()
+        XCTAssertTrue(remove.waitForExistence(timeout: 5))
+        let meaning = app.scrollViews.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "education and employment")).firstMatch
+        XCTAssertTrue(meaning.waitForExistence(timeout: 5) && meaning.isHittable)
+    }
+
+    func testNearbyWordReturnsToTheSamePlace() {
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 20))
+        app.typeText("run\n")
+        let menu = app.buttons["Jump to section"].firstMatch
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        menu.tap()
+        app.buttons["Nearby words"].firstMatch.tap()
+        let current = app.scrollViews.staticTexts["Current word, run"].firstMatch
+        let next = app.scrollViews.buttons["runaway"].firstMatch
+        XCTAssertTrue(current.waitForExistence(timeout: 5))
+        XCTAssertTrue(next.isHittable)
+        let position = current.frame.midY
+        next.tap()
+        XCTAssertTrue(app.scrollViews.staticTexts["runaway"].firstMatch.waitForExistence(timeout: 5))
+        app.navigationBars.buttons["Back"].firstMatch.tap()
+        XCTAssertTrue(current.waitForExistence(timeout: 5))
+        XCTAssertTrue(next.isHittable)
+        XCTAssertEqual(current.frame.midY, position, accuracy: 2)
+    }
+
+    func testSourceLinksOpenInTheBrowser() {
+        let licence = findLicence()
+        licence.tap()
+        let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
+        XCTAssertTrue(safari.wait(for: .runningForeground, timeout: 15))
+        safari.terminate()
+    }
+
+    /// The system's menu for a link loads the page as a preview. This app
+    /// goes online only when a link is opened.
+    func testHoldingASourceLinkLoadsNothing() throws {
+        // XCTest waits a full minute for any link menu to settle.
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "The same view on iPad")
+        findLicence().press(forDuration: 1.2)
+        XCTAssertTrue(app.buttons["Open Link"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Copy Link"].firstMatch.exists)
+        // The system's menu, with its preview, also offers this.
+        XCTAssertFalse(app.buttons["Add to Reading List"].exists)
+        XCTAssertEqual(app.webViews.count, 0)
+    }
+
+    /// Meanings are read with their number in front.
+    private func meaning(_ text: String) -> XCUIElement {
+        app.scrollViews.staticTexts.matching(NSPredicate(format: "label ENDSWITH %@", text)).firstMatch
+    }
+
+    private func findLicence() -> XCUIElement {
+        let field = app.searchFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.tap()
+        app.typeText("serene\n")
+        XCTAssertTrue(app.scrollViews.staticTexts["serene"].firstMatch.waitForExistence(timeout: 5))
+        let licence = app.links["CC BY-SA 4.0"].firstMatch
+        for _ in 0..<12 where !(licence.exists && licence.isHittable) { app.swipeUp() }
+        XCTAssertTrue(licence.isHittable)
+        return licence
     }
 
     func testSectionJumpsAfterExpandingLongEntry() throws {
@@ -433,7 +541,7 @@ final class DictioUITests: XCTestCase {
             let item = app.buttons[title].firstMatch
             XCTAssertTrue(item.waitForExistence(timeout: 4))
             item.tap()
-            let target = app.scrollViews.staticTexts[text].firstMatch
+            let target = meaning(text)
             XCTAssertTrue(target.waitForExistence(timeout: 5))
             XCTAssertTrue(target.isHittable)
         }
@@ -489,7 +597,7 @@ final class DictioUITests: XCTestCase {
         save.tap()
         app.buttons["Clear text"].firstMatch.tap()
         app.buttons["Saved"].tap()
-        let meaning = app.scrollViews.staticTexts["Calm, peaceful, unruffled."].firstMatch
+        let meaning = self.meaning("Calm, peaceful, unruffled.")
         XCTAssertTrue(meaning.waitForExistence(timeout: 5))
         meaning.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.5)).tap()
         let open = app.buttons["Open calm"]
@@ -533,7 +641,7 @@ final class DictioUITests: XCTestCase {
         try XCTSkipUnless(field.frame.midY < app.frame.midY / 2)
         field.tap()
         app.typeText("serene")
-        let meaning = app.scrollViews.staticTexts["Calm, peaceful, unruffled."].firstMatch
+        let meaning = self.meaning("Calm, peaceful, unruffled.")
         XCTAssertTrue(meaning.waitForExistence(timeout: 5))
         meaning.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.5)).tap()
         let open = app.buttons["Open calm"]
@@ -564,9 +672,9 @@ final class DictioUITests: XCTestCase {
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 20))
         app.typeText("run\n")
         XCTAssertTrue(app.staticTexts["run"].firstMatch.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["To move swiftly."].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(meaning("To move swiftly.").waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["Highlight and save"].waitForExistence(timeout: 5))
-        let viewport = app.scrollViews.containing(.staticText, identifier: "To move swiftly.").firstMatch.frame
+        let viewport = app.scrollViews.containing(NSPredicate(format: "label ENDSWITH %@", "To move swiftly.")).firstMatch.frame
         try app.performAccessibilityAudit(for: [.contrast]) { issue in
             // The audit also checks preloaded rows behind the reading bar.
             // Only exclude nodes that have no visible area to sample.

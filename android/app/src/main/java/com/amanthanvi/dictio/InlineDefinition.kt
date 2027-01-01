@@ -2,12 +2,13 @@ package com.amanthanvi.dictio
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
@@ -48,7 +49,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 private val CardShape = RoundedCornerShape(14.dp)
-private val ForwardIconModifier = Modifier.size(20.dp)
 private val GlossPadding = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
 
 /** Only the location and headword need to survive navigation and rotation. */
@@ -103,7 +103,7 @@ internal fun KeepPreviewInReach(list: LazyListState, preview: InlinePreview) {
 internal fun DefinitionText(
     source: String, preview: InlinePreview, reader: Reader, text: String,
     label: String = "", color: Color = Color.Unspecified, style: TextStyle = MaterialTheme.typography.bodyLarge,
-    example: Boolean = false,
+    example: Boolean = false, number: String = "",
 ) {
     // Only the tapped passage (and the previously selected one) recomposes on preview changes.
     val selected by remember(source, preview) {
@@ -134,7 +134,7 @@ internal fun DefinitionText(
         }.padding(start = 10.dp)
     } else Modifier
     WordText(
-        text, modifier = inset, label = label, color = color, style = style, selected = selected?.offset, open = onTap,
+        text, modifier = inset, label = label, number = number, color = color, style = style, selected = selected?.offset, open = onTap,
     )
     val current = selected ?: return
     val context = LocalContext.current
@@ -144,19 +144,27 @@ internal fun DefinitionText(
     Column(
         Modifier.fillMaxWidth().padding(top = 6.dp).bringIntoViewRequester(preview.bring)
             .onGloballyPositioned { preview.visible = !it.boundsInWindow().isEmpty }
-            .background(MaterialTheme.colorScheme.surfaceContainer, CardShape)
-            .semantics { liveRegion = LiveRegionMode.Polite },
+            .background(MaterialTheme.colorScheme.surfaceContainer, CardShape),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Row(
+            FlowRow(
                 Modifier.weight(1f).heightIn(min = 48.dp)
                     .clickable(role = Role.Button) { reader.open(hit.word, false) }
                     .semantics { contentDescription = "Open ${hit.word}" }
-                    .padding(start = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .padding(start = 12.dp, top = 6.dp, bottom = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.Center,
             ) {
-                Headword(hit.word, 21.sp, hitSaved, Modifier.weight(1f, fill = false).clearAndSetSemantics {})
-                Icon(Icons.Forward, null, ForwardIconModifier)
+                LinkedHeadword(
+                    hit.word, 21.sp, hitSaved, Modifier.alignByBaseline(), Modifier.clearAndSetSemantics {},
+                    MaterialTheme.colorScheme.onSurface,
+                )
+                if (!current.collapsed && hit.pos.isNotEmpty()) {
+                    Text(
+                        hit.pos, Modifier.alignByBaseline(),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
+                    )
+                }
             }
             IconButton(
                 {
@@ -172,14 +180,14 @@ internal fun DefinitionText(
             }
         }
         if (!current.collapsed) {
-            if (hit.pos.isNotEmpty()) {
-                Text(
-                    hit.pos, Modifier.padding(start = 12.dp, end = 12.dp, bottom = 4.dp),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium,
-                )
-            }
             Text(
-                hit.gloss, GlossPadding,
+                // TalkBack should answer with the word and its meaning, not the
+                // card's buttons. "Ran" opens "run".
+                hit.gloss,
+                GlossPadding.semantics {
+                    contentDescription = "${hit.word}. ${hit.gloss}"
+                    liveRegion = LiveRegionMode.Polite
+                },
                 style = MaterialTheme.typography.bodyMedium,
             )
         }

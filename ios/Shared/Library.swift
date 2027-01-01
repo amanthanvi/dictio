@@ -34,6 +34,13 @@ final class Library {
     private let legacyFolder: URL?
     private let background: Bool
     @ObservationIgnored private var checkingRecent = false
+    // One gap per visible Undo action, ordered even when adjacent words
+    // disappear. Importing thousands of words doesn't create any more gaps.
+    private struct Gap {
+        weak var removal: SavedRemoval?
+        var index: Int
+    }
+    @ObservationIgnored private var gaps: [Gap] = []
 
     convenience init(folder: URL? = nil, loadInBackground: Bool = false) {
         let group = folder ?? FileManager.default.containerURL(
@@ -170,15 +177,67 @@ final class Library {
     }
 
     func setSavedInBackground(_ word: String, _ on: Bool) {
-        let change = SavedChange(word: word, on: on)
-        if !savedState.blocked {
-            if highlights.contains(word), !on || saved.first != word {
-                if change.apply(to: &saved), !on { highlights.remove(word) }
-            } else if on && saved.first != word {
+        if !savedState.blocked, !on || saved.first != word {
+            if highlights.contains(word), let index = saved.firstIndex(of: word) {
+                removeRow(at: index)
+            }
+            if on {
+                gaps.removeAll { $0.removal == nil || $0.removal?.word == word }
+                for i in gaps.indices { gaps[i].index += 1 }
                 saved.insert(word, at: 0)
                 highlights.insert(word)
             }
         }
+        persist(SavedChange(word: word, on: on))
+    }
+
+    @MainActor final class SavedRemoval {
+        let word: String
+        // Share the last confirmed list until this Undo action goes away.
+        fileprivate var confirmed: SavedRestoration?
+        fileprivate init(_ word: String) { self.word = word }
+    }
+
+    private func removeRow(at index: Int, for removal: SavedRemoval? = nil) {
+        highlights.remove(saved.remove(at: index))
+        guard removal != nil || !gaps.isEmpty else { return }
+        gaps.removeAll { $0.removal == nil }
+        let slot = gaps.firstIndex { $0.index > index } ?? gaps.count
+        for i in slot..<gaps.count { gaps[i].index -= 1 }
+        if let removal { gaps.insert(Gap(removal: removal, index: index), at: slot) }
+    }
+
+    /// The file may be readable again since the last failure. If not, the
+    /// second look reports it again, even after the reader dismissed it.
+    private func canEditSaved() -> Bool {
+        if savedState.blocked { reload() }
+        return !savedState.blocked
+    }
+
+    func removeSaved(_ word: String) -> SavedRemoval? {
+        guard canEditSaved(), let index = saved.firstIndex(of: word) else { return nil }
+        let removal = SavedRemoval(word)
+        removeRow(at: index, for: removal)
+        persist(SavedChange(word: word, on: false))
+        return removal
+    }
+
+    /// False if the words can't be read right now, so the action can stay.
+    @discardableResult
+    func undo(_ removal: SavedRemoval) -> Bool {
+        guard canEditSaved() else { return false }
+        guard !highlights.contains(removal.word),
+              let slot = gaps.firstIndex(where: { $0.removal === removal }) else { return true }
+        let index = gaps.remove(at: slot).index
+        for i in slot..<gaps.count { gaps[i].index += 1 }
+        let restoration = SavedRestoration(words: saved, index: index)
+        saved.insert(removal.word, at: index)
+        highlights.insert(removal.word)
+        persist(SavedChange(word: removal.word, on: true, restoring: restoration, confirmed: removal.confirmed))
+        return true
+    }
+
+    private func persist(_ change: SavedChange) {
         Self.saves.submit(to: savedState, change: change) { [store, savedFile] changes in
             let result = store.mutateSaved(in: savedFile) { words in
                 var changed = false
@@ -254,15 +313,40 @@ final class Library {
         let value = savedState.drain()
         if savedState.pending == 0 {
             if !savedReady { savedReady = true }
-            if let value, value.words != saved {
-                saved = value.words
-                highlights = value.highlights
+            if let value {
+                let changed = value.words != saved
+                if !gaps.isEmpty { reconcileGaps(with: value, changed: changed) }
+                if changed {
+                    saved = value.words
+                    highlights = value.highlights
+                }
             } else if savedState.confirmed == nil, !saved.isEmpty {
                 saved = []
                 highlights = []
+                gaps.removeAll()
             }
         }
         publishIssue()
+    }
+
+    private func reconcileGaps(with value: SavedSnapshot, changed: Bool) {
+        gaps.removeAll { gap in
+            guard let removal = gap.removal else { return true }
+            return value.highlights.contains(removal.word)
+        }
+        // All confirmed gaps share the most recently published snapshot.
+        let rollback = changed && gaps.lazy.compactMap { $0.removal?.confirmed }.first?.words == value.words
+        lazy var positions = SavedRestoration.positions(from: saved, to: value.words)
+        var previous = 0
+        for i in gaps.indices {
+            guard let removal = gaps[i].removal else { continue }
+            if changed {
+                let original = rollback ? removal.confirmed?.index : nil
+                gaps[i].index = max(previous, original ?? positions[gaps[i].index])
+            }
+            previous = gaps[i].index
+            removal.confirmed = SavedRestoration(words: value.words, index: previous)
+        }
     }
 
     private func receiveRecent() {
@@ -360,10 +444,16 @@ final class Library {
     ) -> Set<String> {
         let candidates = Set(parsed)
         guard !candidates.isEmpty else { return [] }
-        let lookupable = candidates.compactMap { $0.contains(where: \.isNewline) ? nil : $0 }
+        var lookupable = candidates.compactMap { $0.contains(where: \.isNewline) ? nil : $0 }
+        let batchSize = 500
+        if lookupable.count > batchSize {
+            // Nearby words share compressed blocks. Group the lookup copy by
+            // a short, case-folded prefix, leaving the import in file order.
+            lookupable = lookupable.map { ($0.prefix(6).lowercased(), $0) }
+                .sorted { $0.0 < $1.0 }.map(\.1)
+        }
         var found = Set<String>()
         found.reserveCapacity(lookupable.count)
-        let batchSize = 500
         var start = 0
         while start < lookupable.count {
             if Task.isCancelled { break }
@@ -379,11 +469,70 @@ final class Library {
     }
 }
 
+/// Apply the same insertion to the latest list under the file lock. A
+/// second window or the extension may have edited either side in the meantime.
+private struct SavedRestoration: Sendable {
+    let words: [String]
+    let index: Int
+
+    func position(in latest: [String], confirmed: Self?) -> Int {
+        // Removing and re-saving a neighbour can leave the same words on
+        // disk with the gap now on the other side of that neighbour.
+        if words == latest { return index }
+        // A failed edit can put a removed neighbour back on either side.
+        if let confirmed, confirmed.words == latest { return confirmed.index }
+        return Self.positions(from: words, to: latest)[index]
+    }
+
+    // Saves prepend and imports append. In between, surviving words keep
+    // their relative order, so match the longest such run in the latest list.
+    static func positions(from words: [String], to latest: [String]) -> [Int] {
+        func align(from start: Int) -> [Int] {
+            var next = start
+            var result = [start]
+            result.reserveCapacity(words.count + 1)
+            for word in words {
+                if next < latest.count, word == latest[next] { next += 1 }
+                result.append(next)
+            }
+            return result
+        }
+
+        // Avoid indexing a large list for common saves, removals and imports.
+        // A run covering a majority cannot be beaten by another run.
+        if let first = words.first, let start = latest.firstIndex(of: first) {
+            let result = align(from: start)
+            if result[words.count] - start > min(words.count, latest.count) / 2 { return result }
+        }
+
+        let offsets = Dictionary(zip(words, words.indices), uniquingKeysWith: { first, _ in first })
+        var previous = Int.max, start = 0, best = 0, longest = 0
+        for (i, word) in latest.enumerated() {
+            guard let old = offsets[word] else { previous = .max; continue }
+            if old <= previous { start = i }
+            previous = old
+            // Equal runs are indistinguishable. Prefer new saves at the front.
+            if i - start + 1 >= longest {
+                longest = i - start + 1
+                best = start
+            }
+        }
+        return align(from: best)
+    }
+}
+
 private struct SavedChange: Sendable {
     let word: String
     let on: Bool
+    var restoring: SavedRestoration?
+    var confirmed: SavedRestoration?
 
     func apply(to words: inout [String]) -> Bool {
+        if let restoring {
+            guard !words.contains(word) else { return false }
+            words.insert(word, at: restoring.position(in: words, confirmed: confirmed))
+            return true
+        }
         if let existing = words.firstIndex(of: word) {
             if on && existing == 0 { return false }
             words.remove(at: existing)

@@ -22,12 +22,14 @@ struct SearchBar: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
         .background {
-            Button(hasSelection ? "New search" : "Focus search") {
-                if hasSelection { edit("") }
-                search.focusRequest = UUID()
+            if inSidebar {
+                Button(hasSelection ? "New search" : "Focus search") {
+                    if hasSelection { edit("") }
+                    search.focusRequest = UUID()
+                }
+                .keyboardShortcut("f")
+                .hidden()
             }
-            .keyboardShortcut("f")
-            .hidden()
         }
     }
 

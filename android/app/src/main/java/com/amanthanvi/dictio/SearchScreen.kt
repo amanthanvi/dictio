@@ -26,7 +26,6 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -35,8 +34,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.KeyboardActionHandler
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -59,6 +62,7 @@ import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -92,6 +96,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -125,19 +130,70 @@ class Search(query: String = "", shelf: Shelf = Shelf.Recent) {
     // Back belongs to the passage the reader came from, even if the list
     // changed while following a link. Resume previews on the next edit.
     internal var holdsPreview by mutableStateOf(false)
-    private var text by mutableStateOf(query)
-    var query: String
-        get() = text
-        set(value) {
-            if (value != text) holdsPreview = false
-            text = value
+    private var activeController: SearchController? = null
+
+    // The field, Control-F and the wide title page all edit this same query.
+    // A pending Return can finish before the next composition sees an edit.
+    internal fun connect(controller: SearchController): () -> Unit {
+        activeController = controller
+        syncEdit()
+        controller.onQueryChanged(query)
+        return {
+            if (activeController === controller) activeController = null
+            controller.dispose()
         }
+    }
+
+    // A preview and a nested passage both have no selected row. Notify at the
+    // action so we cancel only a Return that came before it, even within a frame.
+    internal fun onReaderNavigation() {
+        syncEdit()
+        activeController?.onSelectionChanged(null)
+    }
+
+    /** The shelf can still be on screen, and in use, while Return waits. */
+    internal fun cancelPendingSubmit() { activeController?.cancelPendingSubmit() }
+
+    // A hardware Backspace must see the live cursor, including before the
+    // first typed character has made it through a frame.
+    internal val editor = TextFieldState(query)
+    private var lastEdit = query
+    private var edited = false
+    internal val edits = InputTransformation {
+        // An IME can change the query and change it back in one turn. Track
+        // that fact only. The controller reads the committed text below.
+        if (!originalText.contentEquals(asCharSequence())) edited = true
+    }
+    var query: String
+        get() = editor.text.toString()
+        set(value) {
+            if (value != query) editor.setTextAndPlaceCursorAtEnd(value)
+            if (value.isEmpty()) editor.undoState.clearHistory()
+            syncEdit()
+        }
+
+    private fun hasPendingEdit(text: String) = edited || lastEdit != text
+
+    internal fun syncEdit() {
+        val current = query
+        if (!hasPendingEdit(current)) return
+        edited = false
+        lastEdit = current
+        holdsPreview = false
+        activeController?.cancelPendingSubmit()
+        activeController?.onQueryChanged(current)
+    }
+
+    internal val canClear by derivedStateOf { editor.text.isNotEmpty() }
     internal val hasQuery by derivedStateOf { this.query.isNotBlank() }
     private var currentShelf by mutableStateOf(shelf)
     var shelf: Shelf
         get() = currentShelf
         set(value) {
-            if (value != currentShelf) holdsPreview = false
+            if (value != currentShelf) {
+                holdsPreview = false
+                activeController?.cancelPendingSubmit()
+            }
             currentShelf = value
         }
     // Keep the answer while an entry covers the list. Never put it in the saved state bundle.
@@ -164,6 +220,14 @@ class Search(query: String = "", shelf: Shelf = Shelf.Recent) {
     internal var showPatterns by mutableStateOf(true)
 
     companion object {
+        // A saved edit and both ends of a selection must fit between code points.
+        private fun String.boundary(index: Int): Int {
+            val end = index.coerceIn(0, length)
+            return if (end > 0 && this[end - 1].isHighSurrogate()) end - 1 else end
+        }
+
+        private fun String.savedQuery() = take(boundary(320))
+
         // Retain this saver for one Activity across configuration changes.
         // A partially typed edit may still show the previous answer. Keep
         // that answer out of the bundle and out of other search windows.
@@ -173,19 +237,27 @@ class Search(query: String = "", shelf: Shelf = Shelf.Recent) {
                 save = { search ->
                     // A pending edit leaves the old answer visible. Only carry
                     // its position over if it belongs to the query we restore.
-                    val query = search.query.take(320)
+                    val current = search.query
+                    val query = current.savedQuery()
+                    // Saving can run before the field observer has released a pinned preview.
+                    val hold = search.holdsPreview && query == current && !search.hasPendingEdit(current)
+                    val selection = search.editor.selection
                     previous = search.result?.takeIf { query.isNotBlank() && it.term != query.trim() }
                     val position = search.resultPosition.takeIf { search.positionTerm == query.trim() }
                     listOf(
                         query, search.shelf.name, (search.focused || search.wantsFocus).toString(),
-                        search.asksToClear.toString(), search.showPatterns.toString(), search.holdsPreview.toString(),
+                        search.asksToClear.toString(), search.showPatterns.toString(), hold.toString(),
                         (position?.firstVisibleItemIndex ?: 0).toString(),
                         (position?.firstVisibleItemScrollOffset ?: 0).toString(),
+                        selection.start.toString(), selection.end.toString(),
                     )
                 },
                 restore = { saved ->
                     val shelf = Shelf.entries.firstOrNull { it.name == saved.getOrNull(1) } ?: Shelf.Recent
-                    Search(saved.firstOrNull().orEmpty().take(320), shelf).apply {
+                    val text = saved.firstOrNull().orEmpty().savedQuery()
+                    fun offset(at: Int) = text.boundary(saved.getOrNull(at)?.toIntOrNull() ?: text.length)
+                    Search(text, shelf).apply {
+                        editor.edit { selection = TextRange(offset(8), offset(9)) }
                         result = previous
                         previous = null
                         wantsFocus = saved.getOrNull(2).toBoolean()
@@ -220,6 +292,7 @@ internal fun rememberSearchPositions(search: Search): SearchPositions {
 internal fun SearchScreen(
     search: Search, selected: String?, open: (String) -> Unit, about: () -> Unit, inSidebar: Boolean = false,
     positions: SearchPositions = rememberSearchPositions(search), preview: String? = null,
+    savedPickers: SavedPickers = rememberSavedPickers(LocalContext.current.dictioApp),
 ) {
     val context = LocalContext.current
     val app = context.dictioApp
@@ -228,15 +301,17 @@ internal fun SearchScreen(
     val focus = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
     val currentOpen = rememberUpdatedState(open)
-    val currentAbout = rememberUpdatedState(about)
+    val menuOpen = remember { mutableStateOf(false) }
     val hasQuery = search.hasQuery
     val messages = remember { SnackbarHostState() }
-    var removed by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(removed, search.shelf, hasQuery) {
-        val word = removed ?: return@LaunchedEffect
-        if (search.shelf == Shelf.Saved && !hasQuery &&
-            messages.showSnackbar("Removed “$word”", actionLabel = "Undo", duration = androidx.compose.material3.SnackbarDuration.Short) == SnackbarResult.ActionPerformed
-        ) library.setSaved(word, true)
+    var removed by remember { mutableStateOf<Library.SavedRemoval?>(null) }
+    val canUndo = removed?.let { search.shelf == Shelf.Saved && !hasQuery && !library.isSaved(it.word) } == true
+    LaunchedEffect(removed, canUndo) {
+        val removal = removed ?: return@LaunchedEffect
+        if (canUndo && messages.showSnackbar(
+                "Removed “${removal.word}”", actionLabel = "Undo", duration = androidx.compose.material3.SnackbarDuration.Short,
+            ) == SnackbarResult.ActionPerformed
+        ) removal.undo()
         removed = null
     }
 
@@ -257,6 +332,7 @@ internal fun SearchScreen(
             // The pattern dispatcher runs one scan. Don't occupy both
             // controller slots when one scan is merely waiting its turn.
             maxPatterns = 1,
+            syncInput = search::syncEdit,
             suggest = { query ->
                 val dispatcher = if ('*' in query || '?' in query) patternDispatcher else Dispatchers.Default
                 withContext(dispatcher) {
@@ -272,10 +348,16 @@ internal fun SearchScreen(
             cached = cache::suggestions,
         )
     }
-    var observedSelected by remember(controller) { mutableStateOf(selected) }
-
-    DisposableEffect(controller) {
-        onDispose { controller.dispose() }
+    DisposableEffect(search, controller) {
+        onDispose(search.connect(controller))
+    }
+    LaunchedEffect(search, controller) {
+        // A shortcut can publish a query and the IME can erase it before
+        // collection. A flow of text alone would drop that return to empty.
+        snapshotFlow {
+            search.editor.text
+            Any()
+        }.collect { search.syncEdit() }
     }
     SideEffect {
         if (!appliedInitial) {
@@ -283,10 +365,6 @@ internal fun SearchScreen(
             if (search.result == null && initialResult != null && search.query.trim() == initialResult.term) {
                 search.result = initialResult
             }
-        }
-        if (observedSelected != selected) {
-            observedSelected = selected
-            controller.onSelectionChanged(selected)
         }
     }
 
@@ -297,38 +375,38 @@ internal fun SearchScreen(
             currentOpen.value(word)
         }
     }
-    val openAbout: () -> Unit = remember(controller) {
-        {
-            controller.cancelPendingSubmit()
-            currentAbout.value()
-        }
-    }
-    val trySearch: (String) -> Unit = remember(search, controller) {
+    val trySearch: (String) -> Unit = remember(search) {
         { pattern ->
             search.query = pattern
             search.wantsFocus = true
-            controller.onQueryChanged(pattern)
         }
     }
-    val askClear = remember(search) { { search.asksToClear = true } }
 
     Scaffold(
         modifier = if (inSidebar) Modifier.imePadding() else Modifier,
         snackbarHost = { SnackbarHost(messages) },
         topBar = {
+            // A menu tap can arrive after Return but before the field redraws.
+            // Keep its anchor until the reader has chosen or dismissed it.
+            val showShelf = !hasQuery || menuOpen.value
             if (inSidebar) {
                 val insets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
                     .only(WindowInsetsSides.Top + WindowInsetsSides.Start)
                 Column(Modifier.windowInsetsPadding(insets)) {
                     SearchInput(search, controller, focus, inSidebar = true)
-                    if (!hasQuery) SearchTopBar(search, library, app, askClear, openAbout)
+                    if (showShelf) SearchTopBar(search, controller, savedPickers, menuOpen, about)
                 }
-            } else if (!hasQuery) {
-                SearchTopBar(search, library, app, askClear, openAbout)
+            } else if (showShelf) {
+                SearchTopBar(search, controller, savedPickers, menuOpen, about)
             }
         },
         bottomBar = {
-            if (!inSidebar) SearchInput(search, controller, focus, inSidebar = false)
+            if (!inSidebar) {
+                Column {
+                    HorizontalDivider()
+                    SearchInput(search, controller, focus, inSidebar = false)
+                }
+            }
         },
     ) { inner ->
         SearchBody(
@@ -366,11 +444,13 @@ internal fun SearchScreen(
 @Composable
 private fun SearchTopBar(
     search: Search,
-    library: Library,
-    app: DictioApp,
-    onAskClear: () -> Unit,
-    onOpenAbout: () -> Unit,
+    controller: SearchController,
+    pickers: SavedPickers,
+    menuOpen: MutableState<Boolean>,
+    about: () -> Unit,
 ) {
+    val app = LocalContext.current.dictioApp
+    val library = app.library
     val shelf = search.shelf
     val hasRecent by remember(library) { derivedStateOf { library.recent.isNotEmpty() } }
     val chooseShelf = remember(search) { { next: Shelf -> search.shelf = next } }
@@ -378,14 +458,25 @@ private fun SearchTopBar(
         title = { ShelfPicker(shelf, chooseShelf) },
         navigationIcon = {
             if (shelf == Shelf.Recent && hasRecent) {
-                TextButton(onAskClear, Modifier.semantics { contentDescription = "Clear recent words" }) {
+                TextButton(
+                    onClick = {
+                        controller.cancelPendingSubmit()
+                        search.asksToClear = true
+                    },
+                    modifier = Modifier.semantics { contentDescription = "Clear recent words" },
+                ) {
                     Text("Clear")
                 }
             } else if (shelf == Shelf.Saved) {
-                SavedMenu(library, app)
+                SavedMenu(library, app, pickers, menuOpen, controller::cancelPendingSubmit)
             }
         },
-        actions = { IconButton(onOpenAbout) { Icon(Icons.Info, "About Dictio") } },
+        actions = {
+            IconButton({
+                controller.cancelPendingSubmit()
+                about()
+            }) { Icon(Icons.Info, "About Dictio") }
+        },
     )
 }
 
@@ -397,10 +488,6 @@ private fun SearchInput(
     inSidebar: Boolean,
 ) {
     val keyboard = LocalSoftwareKeyboardController.current
-    val query = search.query
-    SideEffect {
-        controller.onQueryChanged(query)
-    }
     // This lives beside the field, because Scaffold composes its bars later than its caller,
     // and a request for focus before then is lost.
     LaunchedEffect(search.wantsFocus) {
@@ -410,22 +497,18 @@ private fun SearchInput(
             search.wantsFocus = false
         }
     }
-    val onQueryChange = remember(search, controller) {
-        { value: String ->
-            search.query = value
-            controller.onQueryChanged(value)
-        }
-    }
     val onSubmit = remember(search, controller) {
-        { controller.submit(search.query) }
+        KeyboardActionHandler {
+            search.syncEdit()
+            controller.submit(search.query)
+        }
     }
     val modifier = remember(focus, search) {
         Modifier.focusRequester(focus).onFocusChanged { search.focused = it.isFocused }
+            // Hardware undo and redo bypass the input transformation.
+            .onPreviewKeyEvent { search.syncEdit(); false }
     }
-    SearchField(
-        query, onQueryChange, modifier,
-        inSidebar, onSubmit,
-    )
+    SearchField(search, modifier, inSidebar, onSubmit)
 }
 
 @Composable
@@ -440,7 +523,7 @@ private fun SearchBody(
     padding: PaddingValues,
     open: (String) -> Unit,
     trySearch: (String) -> Unit,
-    didRemove: (String) -> Unit,
+    didRemove: (Library.SavedRemoval) -> Unit,
 ) {
     if (!hasQuery) {
         val list = if (search.shelf == Shelf.Saved) positions.saved else positions.recent
@@ -476,22 +559,22 @@ private fun ShelfPicker(shelf: Shelf, choose: (Shelf) -> Unit) {
 /** At the bottom, next to the keyboard and within reach of a thumb. */
 @Composable
 private fun SearchField(
-    query: String, change: (String) -> Unit, modifier: Modifier, inSidebar: Boolean, submit: () -> Unit,
+    search: Search, modifier: Modifier, inSidebar: Boolean, submit: KeyboardActionHandler,
 ) {
-    val actions = remember(submit) { KeyboardActions(onSearch = { submit() }) }
-    val clear = remember(change) { { change("") } }
+    val clear = remember(search) { { search.query = "" } }
     val edges = if (inSidebar) Modifier else Modifier.windowInsetsPadding(
         WindowInsets.systemBars.union(WindowInsets.displayCutout)
             .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
     ).imePadding()
     Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background).then(edges), Alignment.Center) {
         TextField(
-            query, change,
+            search.editor,
             modifier.widthIn(max = 640.dp).fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
             placeholder = SearchPlaceholder,
             leadingIcon = SearchLeadingIcon,
-            trailingIcon = { if (query.isNotEmpty()) IconButton(clear) { Icon(Icons.Close, "Clear") } },
-            singleLine = true,
+            trailingIcon = { if (search.canClear) IconButton(clear) { Icon(Icons.Close, "Clear") } },
+            inputTransformation = search.edits,
+            lineLimits = TextFieldLineLimits.SingleLine,
             shape = CircleShape,
             colors = TextFieldDefaults.colors(
                 focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
@@ -499,7 +582,7 @@ private fun SearchField(
                 unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             ),
             keyboardOptions = SearchKeyboardOptions,
-            keyboardActions = actions,
+            onKeyboardAction = submit,
         )
     }
 }
@@ -577,7 +660,7 @@ private fun ShelfList(
     preview: String?,
     padding: PaddingValues,
     open: (String) -> Unit,
-    didRemove: (String) -> Unit,
+    didRemove: (Library.SavedRemoval) -> Unit,
     trySearch: (String) -> Unit,
     inSidebar: Boolean,
 ) {
@@ -625,12 +708,12 @@ private fun ShelfList(
                 Cached.Miss -> Hit(word, gloss = " ")
             }
             val saved by remember(word, library) { derivedStateOf { library.isSaved(word) } }
-            val onRemove = remember(shelf, word, library, didRemove, search, preview) {
+            val onRemove: () -> Unit = remember(shelf, word, library, didRemove, search, preview) {
                 {
+                    search.cancelPendingSubmit()
                     if (word == preview) search.holdsPreview = false
                     if (shelf == Shelf.Saved) {
-                        library.setSaved(word, false)
-                        if (!library.isSaved(word)) didRemove(word)
+                        library.removeSaved(word)?.let(didRemove)
                     } else library.removeRecent(word)
                 }
             }
@@ -639,7 +722,7 @@ private fun ShelfList(
             }
             HitRow(
                 hit, first = false, saved = saved, selected = word == selected, preview = word == preview,
-                remove = onRemove,
+                remove = onRemove, fromSaved = shelf == Shelf.Saved,
                 open = onOpen,
             )
         }
@@ -651,7 +734,7 @@ private fun ShelfList(
 @Composable
 private fun HitRow(
     hit: Hit, first: Boolean, saved: Boolean, selected: Boolean, preview: Boolean, guess: Boolean = false,
-    sidebarAnswer: Boolean = false, remove: (() -> Unit)? = null, open: (() -> Unit)?,
+    sidebarAnswer: Boolean = false, remove: (() -> Unit)? = null, fromSaved: Boolean = false, open: (() -> Unit)?,
 ) {
     val faint = if (selected || preview) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
     val context = LocalContext.current
@@ -687,7 +770,7 @@ private fun HitRow(
                 DropdownMenu(expanded = true, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(text = { Text(saveLabel) }, enabled = library.ready, onClick = {
                         menu = false
-                        library.setSaved(hit.word, !saved)
+                        if (fromSaved && remove != null) remove() else library.setSaved(hit.word, !saved)
                     })
                     DropdownMenuItem(text = { Text("Copy word") }, onClick = {
                         menu = false
@@ -697,11 +780,11 @@ private fun HitRow(
             }
             if (guess) Text("Did you mean…", style = MaterialTheme.typography.bodyMedium, color = faint)
             if (first) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                        Headword(hit.word, 36.sp, saved, Modifier.weight(1f, fill = false).semantics { heading() })
-                        Icon(Icons.Forward, null, Modifier.size(22.dp), tint = faint)
-                    }
+                Row(Modifier.fillMaxWidth()) {
+                    LinkedHeadword(
+                        hit.word, 36.sp, saved, Modifier.weight(1f).heightIn(min = 48.dp),
+                        Modifier.semantics { heading() }, faint,
+                    )
                     saveButton()
                 }
                 AnswerDetails(hit)
@@ -713,7 +796,7 @@ private fun HitRow(
                 hit.gloss,
                 color = if (first) MaterialTheme.colorScheme.onSurface else faint,
                 style = if (first) MaterialTheme.typography.bodyLarge else MaterialTheme.typography.bodyMedium,
-                maxLines = if (first) Int.MAX_VALUE else if (LocalDensity.current.fontScale > 1.35f) 3 else 2,
+                maxLines = if (first || LocalDensity.current.fontScale > 1.35f) Int.MAX_VALUE else 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -740,14 +823,12 @@ private fun Notes(content: @Composable () -> Unit) {
 
 @Composable
 internal fun TitlePage(paused: Boolean = false) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Headword("Dictio", 52.sp, false, Modifier.semantics { heading() })
-        HorizontalDivider(thickness = 2.dp, color = MaterialTheme.colorScheme.onSurface)
-        Text("English dictionary & thesaurus", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Headword("Dictio", 44.sp, false, Modifier.semantics { heading() })
         val count = LocalContext.current.lexicon.edition.headwords
         Text(
-            if (paused) "Recent words are paused." else remember(count) { "%,d words and phrases".format(count) },
-            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            if (paused) "Recent words are paused." else remember(count) { "%,d English words and phrases".format(count) },
+            style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
@@ -772,22 +853,23 @@ internal fun TitleAndPatterns(search: Search) {
 @Composable
 private fun EmptyShelf(search: Search, paused: Boolean, inSidebar: Boolean, trySearch: (String) -> Unit) {
     val faint = MaterialTheme.colorScheme.onSurfaceVariant
-    Column(Modifier.widthIn(max = 480.dp).fillMaxWidth().padding(horizontal = 28.dp, vertical = 40.dp), Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.widthIn(max = 480.dp).fillMaxWidth().padding(horizontal = 20.dp, vertical = 24.dp), Arrangement.spacedBy(12.dp)) {
         when {
             search.shelf == Shelf.Saved -> {
-                Headword("Saved words", 32.sp, false)
+                Text("Saved words", Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
                 Text("Tap the highlighter beside a word to save it here.", color = faint)
             }
             inSidebar -> Text(if (paused) "Recent words are paused." else "Words you open appear here.", color = faint)
             else -> {
                 TitlePage(paused)
+                HorizontalDivider(Modifier.padding(top = 12.dp))
                 val expanded = search.showPatterns
                 Row(
                     Modifier.fillMaxWidth().clickable(role = Role.Button) { search.showPatterns = !expanded }
                         .heightIn(min = 48.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Search patterns", Modifier.weight(1f), fontWeight = FontWeight.Medium, style = MaterialTheme.typography.bodyMedium)
+                    Text("Search patterns", Modifier.weight(1f), fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
                     Icon(if (expanded) Icons.Collapse else Icons.Expand, if (expanded) "Collapse" else "Expand")
                 }
                 if (expanded) PatternExamples(trySearch)

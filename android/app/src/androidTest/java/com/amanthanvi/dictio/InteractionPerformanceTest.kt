@@ -97,8 +97,8 @@ class InteractionPerformanceTest {
 
         compose.onNodeWithText("Meaning number 0 for testing lazy rendering.").assertExists()
         compose.onNodeWithText("First sub-sense of zero.").assertExists()
-        compose.onNodeWithText("a").assertExists()
-        compose.onNodeWithText("b").assertExists()
+        compose.onNodeWithContentDescription("a, First sub-sense of zero.").assertExists()
+        compose.onNodeWithContentDescription("b, Second sub-sense of zero.").assertExists()
         compose.onNodeWithText("116 more meanings").assertExists()
 
         // Expanding 116 senses must NOT eagerly compose the tail of the list off-screen.

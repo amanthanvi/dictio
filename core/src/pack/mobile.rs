@@ -3,11 +3,8 @@
 //! forty short definitions. Keep the most frequent summaries next to each
 //! other on disk. Selection, ranking and pronunciation use the normal path.
 
-use super::{Pack, Summary, corrupt, u32_at, u64_at};
-use std::{
-    io,
-    sync::{Arc, OnceLock},
-};
+use super::{Pack, corrupt, u32_at, u64_at};
+use std::io;
 
 const MAGIC: &[u8; 8] = b"DICTIOS1";
 // About 8,200 summaries (750 KiB) in the English edition.
@@ -101,7 +98,7 @@ impl Pack {
         rest.is_empty().then_some(Summaries { offsets, text })
     }
 
-    pub(super) fn indexed_summary(&self, id: u32) -> Option<Arc<Summary>> {
+    pub(super) fn indexed_summary(&self, id: u32) -> Option<(&str, usize)> {
         if id >= self.len() || self.score(id) < MIN_SCORE {
             return None;
         }
@@ -116,11 +113,7 @@ impl Pack {
         };
         let end = u32_at(&offsets[i], 4) as usize;
         let text = std::str::from_utf8(text.get(start..end)?).ok()?;
-        Some(Arc::new(Summary {
-            text: text.into(),
-            split: text.find('\0')?,
-            detail: OnceLock::new(),
-        }))
+        Some((text, text.find('\0')?))
     }
 }
 

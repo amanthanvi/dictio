@@ -12,7 +12,6 @@ import java.nio.file.LinkOption
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.util.concurrent.CompletableFuture
-import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.CRC32
@@ -423,9 +422,20 @@ internal class FileLibraryStore(private val folder: File) : LibraryStore {
 
     private fun quarantinePrimary(primary: File): Boolean {
         if (!primary.isFile) return false
-        val target = corruptFile(primary)
         return try {
-            moveAtomically(primary, target)
+            // Reserve the destination before the replacing rename. Keep the
+            // original .corrupt path, and never reuse it for later recoveries.
+            val first = corruptFile(primary)
+            val target = if (first.createNewFile()) first else {
+                if (!Files.isRegularFile(first.toPath(), LinkOption.NOFOLLOW_LINKS)) return false
+                File.createTempFile("${first.name}.", "", folder)
+            }
+            try {
+                moveAtomically(primary, target)
+            } catch (error: IOException) {
+                ignoreErrors { target.delete() }
+                throw error
+            }
             syncDirectoryBestEffort(folder)
             true
         } catch (_: IOException) {
@@ -552,29 +562,36 @@ internal class FileLibraryStore(private val folder: File) : LibraryStore {
 }
 
 /**
- * Serialized single-threaded write coordinator with per-file coalescing and FIFO flush barrier.
- * Guarantees that older snapshots never overwrite newer snapshots and waiters always resolve.
+ * One serial worker per file kind, shared across Library instances. A large Saved read or
+ * import must never sit in front of a Recent read, privacy change or durability fence.
  */
-internal object LibraryWriteQueue {
+internal class LibraryWriteQueue private constructor(name: String) {
+    companion object {
+        val saved = LibraryWriteQueue("dictio-saved")
+        val recent = LibraryWriteQueue("dictio-recent")
+    }
+
     private val executor = Executors.newSingleThreadExecutor { task ->
-        Thread(task, "dictio-library")
+        Thread(task, name)
     }
     private val lock = Any()
-    private var activeTasks = 0
+    private var tail = CompletableFuture.completedFuture(Unit)
 
     fun initialize(load: () -> Unit) = synchronized(lock) {
         schedule(load)
     }
 
-    private fun schedule(work: () -> Unit) {
-        activeTasks++
+    private fun schedule(work: () -> Unit): CompletableFuture<Unit> {
+        val done = CompletableFuture<Unit>()
+        tail = done
         executor.execute {
             try {
                 work()
             } finally {
-                synchronized(lock) { activeTasks-- }
+                done.complete(Unit)
             }
         }
+        return done
     }
 
     private class PendingWrite(
@@ -586,7 +603,7 @@ internal object LibraryWriteQueue {
 
     // Each library owns a stream per file. Pending writes can only replace
     // snapshots from that same owner. No global map retains paths or owners.
-    class Stream(private val onCallbackError: () -> Unit = {}) {
+    inner class Stream(private val onCallbackError: () -> Unit = {}) {
         private var latest = -1L
         private var pending: PendingWrite? = null
 
@@ -596,18 +613,22 @@ internal object LibraryWriteQueue {
             onSuccess: () -> Unit,
             onFailure: () -> Boolean,
             waiter: CompletableFuture<Boolean>? = null,
-        ) {
+        ): CompletableFuture<Boolean> {
             synchronized(lock) {
                 if (generation < latest) {
                     waiter?.complete(false)
-                    return
+                    return CompletableFuture.completedFuture(false)
                 }
                 latest = generation
                 val previous = pending
                 val waiters = previous?.waiters ?: mutableListOf()
                 if (waiter != null) waiters += waiter
+                // Coalesced edits share one fence, including when a failed write
+                // hands its waiters to a newer snapshot that carries those edits.
+                if (waiters.isEmpty()) waiters += CompletableFuture<Boolean>()
                 pending = PendingWrite(perform, onSuccess, onFailure, waiters)
                 if (previous == null) schedule { drainOne() }
+                return waiters.first()
             }
         }
 
@@ -647,16 +668,8 @@ internal object LibraryWriteQueue {
     }
 
     fun flush() {
-        if (synchronized(lock) { activeTasks == 0 }) return
-        try {
-            // Startup can enqueue a seed or a deferred tap after the first
-            // barrier. A second fence covers them without chasing later edits.
-            executor.submit {}.get()
-            if (synchronized(lock) { activeTasks > 0 }) executor.submit {}.get()
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
-        } catch (_: ExecutionException) {
-            // The barrier task has no body and cannot throw.
-        }
+        // An initialization already queued can enqueue one further task for
+        // a backup seed or deferred edits. Reopening must cover both.
+        repeat(2) { synchronized(lock) { tail }.join() }
     }
 }

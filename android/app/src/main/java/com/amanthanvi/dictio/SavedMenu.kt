@@ -16,6 +16,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -26,10 +27,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.unit.dp
-import java.io.BufferedOutputStream
 import java.io.IOException
 import java.io.OutputStream
-import java.io.OutputStreamWriter
 import java.io.StringWriter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -71,7 +70,7 @@ fun savedWordsCsv(words: List<String>, lexicon: Lexicon): String {
 }
 
 internal fun writeSavedWordsCsv(words: List<String>, lexicon: Lexicon, output: OutputStream) {
-    OutputStreamWriter(BufferedOutputStream(output), Charsets.UTF_8).use { writer ->
+    output.bufferedWriter(Charsets.UTF_8).use { writer ->
         writeSavedWordsCsv(words, lexicon::rows, writer, ::wiktionary)
     }
 }
@@ -85,7 +84,7 @@ internal class SavedTransfers {
         private set
     var notice by mutableStateOf<TransferNotice?>(null)
 
-    fun start(work: () -> TransferNotice?) {
+    fun start(work: suspend () -> TransferNotice?) {
         if (busy) return
         busy = true
         scope.launch {
@@ -98,24 +97,21 @@ internal class SavedTransfers {
     }
 }
 
-/** Saved's document pickers need no storage permission. */
-@Composable
-fun SavedMenu(library: Library, app: DictioApp) {
-    val resolver = app.contentResolver
-    val hasSaved by remember(library) { derivedStateOf { library.saved.isNotEmpty() } }
-    var expanded by remember { mutableStateOf(false) }
-    val transfers = app.transfers
-    val busy = transfers.busy
+internal class SavedPickers(val importWords: () -> Unit, val exportWords: () -> Unit)
 
-    val exportLauncher = rememberLauncherForActivityResult(CreateDocument("text/csv")) { uri ->
-        val snapshot = library.saved
-        if (uri != null && snapshot.isNotEmpty()) {
-            transfers.start {
-                exportSavedDocument(resolver, uri, snapshot, app.lexicon)?.let { TransferNotice("Could not export", it) }
-            }
+/** The sidebar can disappear while the system file picker is in front. */
+@Composable
+internal fun rememberSavedPickers(app: DictioApp, library: Library = app.library): SavedPickers {
+    val resolver = app.contentResolver
+    val transfers = app.transfers
+    val exportLauncher = rememberLauncherForActivityResult(remember { CreateDocument("text/csv") }) { uri ->
+        if (uri != null) transfers.start {
+            val snapshot = library.savedForExport()
+                ?: return@start TransferNotice("Could not export", "Your saved words are unavailable or the list is empty.")
+            exportSavedDocument(resolver, uri, snapshot, app.lexicon)?.let { TransferNotice("Could not export", it) }
         }
     }
-    val importLauncher = rememberLauncherForActivityResult(OpenDocument()) { uri ->
+    val importLauncher = rememberLauncherForActivityResult(remember { OpenDocument() }) { uri ->
         if (uri != null) transfers.start {
             when (val outcome = importSavedDocument(resolver, uri, library, app.lexicon)) {
                 is SavedImportResult.Imported -> {
@@ -127,9 +123,32 @@ fun SavedMenu(library: Library, app: DictioApp) {
         }
     }
 
+    return remember(importLauncher, exportLauncher) {
+        SavedPickers(
+            importWords = { importLauncher.launch(IMPORT_MIME_TYPES) },
+            exportWords = { exportLauncher.launch(DEFAULT_EXPORT_FILENAME) },
+        )
+    }
+}
+
+@Composable
+internal fun SavedMenu(
+    library: Library,
+    app: DictioApp,
+    pickers: SavedPickers = rememberSavedPickers(app, library),
+    menuOpen: MutableState<Boolean> = remember { mutableStateOf(false) },
+    onOpen: () -> Unit = {},
+) {
+    val transfers = app.transfers
+    val busy = transfers.busy
+    val canExport by remember(library) { derivedStateOf { library.canExportSaved } }
+    var expanded by menuOpen
     Box {
         IconButton(
-            onClick = { expanded = true },
+            onClick = {
+                onOpen()
+                expanded = true
+            },
             enabled = library.ready && !busy,
         ) {
             Icon(MoreVertIcon, "Saved words menu")
@@ -144,7 +163,7 @@ fun SavedMenu(library: Library, app: DictioApp) {
                 onClick = {
                     expanded = false
                     try {
-                        importLauncher.launch(IMPORT_MIME_TYPES)
+                        pickers.importWords()
                     } catch (_: ActivityNotFoundException) {
                         transfers.notice = TransferNotice("Could not import", "No file picker is available on this device.")
                     }
@@ -152,11 +171,11 @@ fun SavedMenu(library: Library, app: DictioApp) {
             )
             DropdownMenuItem(
                 text = { Text("Export saved words") },
-                enabled = hasSaved && !busy,
+                enabled = canExport && !busy,
                 onClick = {
                     expanded = false
                     try {
-                        exportLauncher.launch(DEFAULT_EXPORT_FILENAME)
+                        pickers.exportWords()
                     } catch (_: ActivityNotFoundException) {
                         transfers.notice = TransferNotice("Could not export", "No file picker is available on this device.")
                     }

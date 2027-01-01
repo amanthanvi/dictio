@@ -1,5 +1,7 @@
 package com.amanthanvi.dictio
 
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
@@ -74,6 +76,71 @@ class SearchControllerTest {
             }
         }
 
+    @Test fun finishingBeforeTheFieldObserverCannotOpenTheOldAnswer() = runTest(UnconfinedTestDispatcher()) {
+        val search = Search("*ology")
+        val reply = CompletableDeferred<Suggestions>()
+        val opened = mutableListOf<String>()
+        val emitted = mutableListOf<String?>()
+        val controller = SearchController(
+            this,
+            suggest = { withContext(NonCancellable) { reply.await() } },
+            onOpen = { opened += it },
+            onResult = { emitted += it?.term },
+            syncInput = search::syncEdit,
+        )
+        val disconnect = search.connect(controller)
+        try {
+            controller.submit()
+            // Undo can change the field without calling the input transformation.
+            search.editor.edit { replace(0, length, "") }
+            reply.complete(Suggestions(listOf(Hit("biology"))))
+            assertTrue(opened.isEmpty())
+            assertEquals(listOf<String?>(null), emitted)
+            assertNull(controller.result)
+        } finally {
+            disconnect()
+            reply.complete(Suggestions())
+        }
+    }
+
+    @Test fun freeingASlotChecksTheLiveFieldBeforeServingAQueuedCacheHit() = runTest(UnconfinedTestDispatcher()) {
+        val search = Search("*ology")
+        val reply = CompletableDeferred<Suggestions>()
+        val started = mutableListOf<String>()
+        val emitted = mutableListOf<String?>()
+        val opened = mutableListOf<String>()
+        val cache = mutableMapOf<String, Suggestions>()
+        val controller = SearchController(
+            this,
+            suggest = { term ->
+                started += term
+                if (term == "*ology") withContext(NonCancellable) { reply.await() }
+                else Suggestions(listOf(Hit(term)))
+            },
+            onOpen = { opened += it },
+            onResult = { emitted += it?.term },
+            maxInFlight = 1,
+            cached = cache::get,
+            syncInput = search::syncEdit,
+        )
+        val disconnect = search.connect(controller)
+        try {
+            search.query = "bank"
+            controller.submit()
+            cache["bank"] = Suggestions(listOf(Hit("bank")))
+            search.editor.edit { replace(0, length, "run") }
+            reply.complete(Suggestions(listOf(Hit("biology"))))
+            assertEquals(listOf("*ology", "run"), started)
+            assertEquals(listOf("run"), emitted)
+            assertTrue(opened.isEmpty())
+            controller.submit()
+            assertEquals(listOf("run"), opened)
+        } finally {
+            disconnect()
+            reply.complete(Suggestions())
+        }
+    }
+
     @Test fun prefixesCanStartWhileAnObsoletePatternIsStillRunning() = runTest(UnconfinedTestDispatcher()) {
         val session = Session(this, maxPatterns = 1)
         try {
@@ -116,6 +183,92 @@ class SearchControllerTest {
         finish(1, "serene")
         checkAnswer("se", "serene")
         assertEquals(2, emitted.size)
+    }
+
+    @Test fun clearingTheSidebarCancelsReturnBeforeTheNextFrame() = runTest(UnconfinedTestDispatcher()) {
+        val search = Search()
+        val opened = mutableListOf<String>()
+        val pending = CompletableDeferred<Suggestions>()
+        val controller = SearchController(
+            this,
+            suggest = { withContext(NonCancellable) { pending.await() } },
+            onOpen = { opened += it },
+            onResult = { search.result = it },
+        )
+        val disconnect = search.connect(controller)
+        try {
+            search.query = "*ology"
+            controller.submit(search.query)
+            // Control-F with a selected passage keeps the sidebar mounted.
+            search.query = ""
+            search.result = null
+            pending.complete(Suggestions(listOf(Hit("biology"))))
+            assertTrue(opened.isEmpty())
+            assertNull(search.result)
+            assertNull(controller.result)
+        } finally {
+            disconnect()
+            pending.complete(Suggestions())
+        }
+    }
+
+    @Test fun followingAPreviewLinkKeepsTheAnswerWithoutOpeningIt() = session {
+        val sidebar = Search("*ology")
+        val preview = mutableStateOf<String?>("serene")
+        val trail = mutableStateListOf<Route>()
+        val navigation = ReaderNavigation(sidebar, trail, preview, mutableStateOf(true))
+        val disconnect = sidebar.connect(search)
+        try {
+            search.submit()
+            navigation.drillIn("calm", false)
+            finish(0, "biology")
+            checkAnswer("*ology", "biology")
+            assertTrue(opened.isEmpty())
+            assertEquals(
+                listOf(Place(0, Route("serene"), passive = true), Place(1, Route("calm"))),
+                destinations(true, trail, false, preview.value),
+            )
+            repeat(2) { search.submit() }
+            assertEquals(listOf("biology"), opened)
+            assertEquals(listOf("*ology"), started)
+        } finally {
+            disconnect()
+        }
+    }
+
+    @Test fun linksAndBackCancelOnlyEarlierReturnsWhileDrilledIn() = session {
+        val sidebar = Search("*ology")
+        val trail = mutableStateListOf(Route("bank"), Route("river"))
+        val navigation = ReaderNavigation(sidebar, trail, mutableStateOf(null), mutableStateOf(true))
+        val disconnect = sidebar.connect(search)
+        try {
+            search.submit()
+            navigation.drillIn("water", false)
+            finish(0, "biology")
+            checkAnswer("*ology", "biology")
+            assertTrue(opened.isEmpty())
+            assertEquals(Route("water"), trail.last())
+
+            sidebar.query = "*ism"
+            search.submit()
+            navigation.back()
+            finish(1, "realism")
+            checkAnswer("*ism", "realism")
+            assertTrue(opened.isEmpty())
+            assertEquals(Route("river"), trail.last())
+
+            // Back to an explicit selection, then Return before the next frame.
+            sidebar.query = "*ness"
+            navigation.back()
+            assertEquals(Route("bank"), trail.single())
+            repeat(2) { search.submit() }
+            finish(2, "kindness")
+            checkAnswer("*ness", "kindness")
+            search.submit()
+            assertEquals(listOf("kindness"), opened)
+        } finally {
+            disconnect()
+        }
     }
 
     @Test fun pendingSubmitReusesTheLookupAndOpensOnce() = session {

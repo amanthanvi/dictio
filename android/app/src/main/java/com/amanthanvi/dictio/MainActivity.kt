@@ -43,14 +43,17 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -88,6 +91,29 @@ val TrailSaver = listSaver<SnapshotStateList<Route>, String>(
     save = { trail -> trail.map { (if (it.stay) "=" else "-") + it.word } },
     restore = { saved -> saved.map { Route(it.drop(1), it.startsWith("=")) }.toMutableStateList() },
 )
+
+internal class ReaderNavigation(
+    search: Search,
+    trail: SnapshotStateList<Route>,
+    preview: MutableState<String?>,
+    wide: State<Boolean>,
+) {
+    val drillIn: (String, Boolean) -> Unit = { word, stay ->
+        search.onReaderNavigation()
+        if (trail.isEmpty() && wide.value) {
+            preview.value?.let { trail += Route(it) }
+        }
+        // A double tap is one tap.
+        val next = Route(word, stay)
+        if (trail.lastOrNull() != next) trail += next
+    }
+
+    val back: () -> Unit = {
+        search.onReaderNavigation()
+        if (!wide.value || trail.size > 1) trail.removeLastOrNull()
+        if (!wide.value && trail.isEmpty()) preview.value = null
+    }
+}
 
 class MainActivity : ComponentActivity() {
     private var shortcutHandler: ((DictioShortcut) -> Boolean)? = null
@@ -178,22 +204,8 @@ internal fun Main(onRegisterShortcuts: (((DictioShortcut) -> Boolean)?) -> Unit 
             }
         }
     }
-    val drillIn = remember(trail) {
-        { word: String, stay: Boolean ->
-            // A double tap is one tap.
-            val next = Route(word, stay)
-            if (trail.isEmpty() && isWide.value) {
-                preview.value?.let { trail += Route(it) }
-            }
-            if (trail.lastOrNull() != next) trail += next
-        }
-    }
-    val back = remember(trail) {
-        {
-            if (!isWide.value || trail.size > 1) trail.removeLastOrNull()
-            if (!isWide.value && trail.isEmpty()) preview.value = null
-            Unit
-        }
+    val navigation = remember(search, trail, preview, isWide) {
+        ReaderNavigation(search, trail, preview, isWide)
     }
     val openSearch = remember(trail, aboutState, search) {
         {
@@ -215,8 +227,13 @@ internal fun Main(onRegisterShortcuts: (((DictioShortcut) -> Boolean)?) -> Unit 
             aboutState.value = true
         }
     }
-    val closeAbout = remember(aboutState) { { aboutState.value = false } }
-    val handleShortcut: (DictioShortcut) -> Boolean = remember(trail, aboutState, search, openSearch, closeAbout, back, pageFor, app) {
+    val closeAbout = remember(aboutState, search) {
+        {
+            search.onReaderNavigation()
+            aboutState.value = false
+        }
+    }
+    val handleShortcut: (DictioShortcut) -> Boolean = remember(trail, aboutState, search, openSearch, closeAbout, navigation, pageFor, app) {
         { shortcut: DictioShortcut ->
             when (shortcut) {
                 DictioShortcut.FOCUS_SEARCH -> {
@@ -228,7 +245,7 @@ internal fun Main(onRegisterShortcuts: (((DictioShortcut) -> Boolean)?) -> Unit 
                     if (aboutState.value || route == null || !app.library.ready) {
                         false
                     } else {
-                        val word = pageFor(route)?.word
+                        val word = pageFor(route)?.libraryWord
                         if (word != null) {
                             val library = app.library
                             library.setSaved(word, !library.isSaved(word))
@@ -245,7 +262,7 @@ internal fun Main(onRegisterShortcuts: (((DictioShortcut) -> Boolean)?) -> Unit 
                             true
                         }
                         trail.size > 1 || (!isWide.value && trail.isNotEmpty()) -> {
-                            back()
+                            navigation.back()
                             true
                         }
                         else -> false
@@ -289,8 +306,8 @@ internal fun Main(onRegisterShortcuts: (((DictioShortcut) -> Boolean)?) -> Unit 
             pageFor = pageFor,
             speaker = speaker,
             select = select,
-            drillIn = drillIn,
-            back = back,
+            drillIn = navigation.drillIn,
+            back = navigation.back,
             openSearch = openSearch,
             openAbout = openAbout,
             closeAbout = closeAbout,
@@ -307,18 +324,20 @@ private fun StorageIssueHost(
     content: @Composable () -> Unit,
 ) {
     val library = app.library
-    val storageIssue = library.storageIssue?.takeIf { it.isNotBlank() }
+    val notice = library.storageNotice?.takeIf { it.message.isNotBlank() }
     Column(modifier) {
-        val bodyModifier = if (storageIssue != null) {
+        val bodyModifier = if (notice != null) {
             val topInsets = WindowInsets.statusBars.union(WindowInsets.displayCutout)
                 .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
-            StorageIssueBanner(
-                message = storageIssue,
-                onDismiss = { library.storageIssue = null },
-                modifier = Modifier
-                    .windowInsetsPadding(topInsets)
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-            )
+            key(notice) {
+                StorageIssueBanner(
+                    message = notice.message,
+                    onDismiss = notice::dismiss,
+                    modifier = Modifier
+                        .windowInsetsPadding(topInsets)
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+            }
             Modifier.weight(1f).consumeWindowInsets(topInsets)
         } else {
             Modifier.weight(1f)
@@ -368,6 +387,7 @@ private fun MainContent(
     // Hoist all three list positions above the width split. A saveable
     // provider cannot transfer a live state across branches in one frame.
     val positions = rememberSearchPositions(search)
+    val savedPickers = rememberSavedPickers(app)
     // Scaffold disposes the old field before composing its replacement.
     // Capture focus before that teardown can report a spurious blur.
     val restoreFocus = remember(wide, search) { search.focused }
@@ -382,7 +402,8 @@ private fun MainContent(
                 holder.SaveableStateProvider(SearchDestination.saveKey) {
                     SearchScreen(
                         search, selected, select, about = openAbout, inSidebar = true,
-                        positions = positions, preview = preview.value.takeIf { !about && trail.isEmpty() },
+                        positions = positions, savedPickers = savedPickers,
+                        preview = preview.value.takeIf { !about && trail.isEmpty() },
                     )
                 }
             }
@@ -415,7 +436,9 @@ private fun MainContent(
                 )
                 TitleDestination -> TitleAndPatterns(search)
                 AboutDestination -> AboutScreen(back = closeAbout)
-                SearchDestination -> SearchScreen(search, null, select, about = openAbout, positions = positions)
+                SearchDestination -> SearchScreen(
+                    search, null, select, about = openAbout, positions = positions, savedPickers = savedPickers,
+                )
             }
         }
     }
@@ -468,6 +491,8 @@ private fun EntryScreen(
     val app = context.dictioApp
     val library = context.library
     val page = remember(route, pageFor) { pageFor(route) }
+    val libraryWord = page?.libraryWord
+    val saveLabelWord = libraryWord?.takeIf { it != page.word }
     val article = page?.let { rememberArticleState(it) }
     val beyondHeading = remember(article) { derivedStateOf { article != null && article.list.firstVisibleItemIndex > 0 } }
     val messages = remember { SnackbarHostState() }
@@ -491,8 +516,8 @@ private fun EntryScreen(
             }
         }
     }
-    val isSaved = remember(page?.word, library) {
-        derivedStateOf { page != null && library.isSaved(page.word) }
+    val isSaved = remember(libraryWord, library) {
+        derivedStateOf { libraryWord != null && library.isSaved(libraryWord) }
     }
     val isSavedProvider = remember(isSaved) { { isSaved.value } }
     val onShare = remember(page, context) {
@@ -503,15 +528,16 @@ private fun EntryScreen(
             }
         }
     }
-    val onToggleSaved = remember(page?.word, library, isSaved) {
-        page?.let { p -> { library.setSaved(p.word, !isSaved.value) } }
+    val onToggleSaved = remember(libraryWord, library, isSaved) {
+        libraryWord?.let { word -> { library.setSaved(word, !isSaved.value) } }
     }
 
-    if (page != null) RecordVisit(page.word, library, current && recordsVisit)
+    if (libraryWord != null) RecordVisit(libraryWord, library, current && recordsVisit)
 
     Scaffold(
         topBar = {
             TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(actionIconContentColor = MaterialTheme.colorScheme.onSurface),
                 title = {
                     if (beyondHeading.value && page != null) Text(page.word, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 },
@@ -523,7 +549,7 @@ private fun EntryScreen(
                     if (canSpeak) SpeakButton(page.word, speechRegions, speaker, current, onSpeechFailure)
                     IconButton(onShare!!) { Icon(Icons.Share, "Share") }
                     if (search == null && article != null) {
-                        SaveButton(library.ready, isSavedProvider, onToggleSaved!!)
+                        SaveButton(library.ready, isSavedProvider, onToggleSaved!!, word = saveLabelWord)
                         SectionMenu(article)
                     }
                 },
@@ -531,7 +557,9 @@ private fun EntryScreen(
         },
         bottomBar = {
             if (search != null && article != null) {
-                ReadingBar(article, search) { SaveButton(library.ready, isSavedProvider, onToggleSaved!!) }
+                ReadingBar(article, search) {
+                    SaveButton(library.ready, isSavedProvider, onToggleSaved!!, word = saveLabelWord)
+                }
             }
         },
         snackbarHost = { SnackbarHost(messages) },
@@ -546,13 +574,16 @@ private fun EntryScreen(
                 open = { word, stay -> currentOpen.value(word, stay) },
                 resolve = { text, start ->
                     val found = app.lexicon.resolve(text, start)
-                    if (found == null) {
+                    if (found == null || found == page.word) {
+                        val message = if (found == null) "No entry for “$text”" else "“$found” is already open"
                         scope.launch {
                             messages.currentSnackbarData?.dismiss()
-                            messages.showSnackbar("No entry for “$text”")
+                            messages.showSnackbar(message)
                         }
+                        null
+                    } else {
+                        found
                     }
-                    found?.takeIf { it != page.word }
                 },
                 onCopied = onCopied,
             )

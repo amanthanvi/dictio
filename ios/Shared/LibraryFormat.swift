@@ -166,50 +166,104 @@ enum LibraryFormat {
     private static let lfByte: UInt8 = 0x0A
     private static let nullByte: UInt8 = 0x00
 
-    static func quoteCSVField(_ value: String) -> String {
-        if value.contains("\"") {
-            return "\"\(value.replacingOccurrences(of: "\"", with: "\"\""))\""
-        }
-        return "\"\(value)\""
-    }
+    typealias CSVMetadata = (pos: String, gloss: String, source: String)
+    private static let exportBatchSize = 500
 
-    /// Formats Dictio's RFC 4180 CSV export with attribution metadata.
-    static func makeCSV(
+    /// Formats RFC 4180 CSV in bounded batches and returns file-backed data.
+    static func makeCSVData(
         words: [String],
-        metadata: (String) -> (pos: String, gloss: String, source: String)
-    ) -> String {
-        var output = String()
-        output.reserveCapacity(csvHeader.utf8.count + 2 + words.count * 96)
-        output.append(csvHeader)
-        output.append("\r\n")
-        for word in words {
-            let info = metadata(word)
-            appendQuotedField(word, to: &output)
-            output.append(",")
-            appendQuotedField(info.pos, to: &output)
-            output.append(",")
-            appendQuotedField(info.gloss, to: &output)
-            output.append(",")
-            appendQuotedField(info.source, to: &output)
-            output.append("\r\n")
+        temporaryDirectory: URL = .temporaryDirectory,
+        metadata: (ArraySlice<String>) throws -> (String) -> CSVMetadata
+    ) throws -> Data {
+        try Task.checkCancellation()
+        var name = temporaryDirectory.appending(path: "dictio-export-XXXXXX").path.utf8CString
+        let descriptor = name.withUnsafeMutableBufferPointer { Darwin.mkstemp($0.baseAddress!) }
+        guard descriptor >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        let path = name.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
+        let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        defer { try? file.close() }
+
+        do {
+            #if os(iOS)
+            try FileManager.default.setAttributes(
+                [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: path
+            )
+            #endif
+            // Keep the descriptor and unlink before writing any saved words.
+            guard Darwin.unlink(path) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        } catch {
+            _ = Darwin.unlink(path)
+            throw error
         }
-        return output
+
+        var writer = CSVWriter(file: file)
+        try writer.append(csvHeader.utf8[...])
+        try writer.append("\r\n".utf8[...])
+        for start in stride(from: 0, to: words.count, by: exportBatchSize) {
+            try Task.checkCancellation()
+            let batch = words[start..<min(start + exportBatchSize, words.count)]
+            let details = try metadata(batch)
+            for word in batch {
+                let info = details(word)
+                try writer.appendField(word)
+                try writer.append(commaByte)
+                try writer.appendField(info.pos)
+                try writer.append(commaByte)
+                try writer.appendField(info.gloss)
+                try writer.append(commaByte)
+                try writer.appendField(info.source)
+                try writer.append("\r\n".utf8[...])
+            }
+        }
+        try writer.flush()
+        let size = Int(try file.offset())
+        guard let bytes = Darwin.mmap(nil, size, PROT_READ, MAP_PRIVATE, descriptor, 0), bytes != MAP_FAILED else {
+            throw POSIXError(.init(rawValue: errno) ?? .EIO)
+        }
+        return Data(bytesNoCopy: bytes, count: size, deallocator: .unmap)
     }
 
-    private static func appendQuotedField(_ value: String, to output: inout String) {
-        output.append("\"")
-        if value.utf8.contains(quoteByte) {
-            for char in value {
-                if char == "\"" {
-                    output.append("\"\"")
-                } else {
-                    output.append(char)
-                }
+    private struct CSVWriter {
+        private static let bufferSize = 64 * 1024
+
+        let file: FileHandle
+        private var buffer = Data(capacity: bufferSize)
+
+        mutating func appendField(_ value: String) throws {
+            try append(quoteByte)
+            let bytes = value.utf8
+            var start = bytes.startIndex
+            while let quote = bytes[start...].firstIndex(of: quoteByte) {
+                try append(bytes[start...quote])
+                try append(quoteByte)
+                start = bytes.index(after: quote)
             }
-        } else {
-            output.append(value)
+            try append(bytes[start...])
+            try append(quoteByte)
         }
-        output.append("\"")
+
+        mutating func append(_ byte: UInt8) throws {
+            buffer.append(byte)
+            if buffer.count == Self.bufferSize { try flush() }
+        }
+
+        mutating func append(_ bytes: String.UTF8View.SubSequence) throws {
+            var start = bytes.startIndex
+            while start < bytes.endIndex {
+                let end = bytes.index(start, offsetBy: Self.bufferSize - buffer.count, limitedBy: bytes.endIndex)
+                    ?? bytes.endIndex
+                buffer.append(contentsOf: bytes[start..<end])
+                if buffer.count == Self.bufferSize { try flush() }
+                start = end
+            }
+        }
+
+        mutating func flush() throws {
+            try Task.checkCancellation()
+            guard !buffer.isEmpty else { return }
+            try file.write(contentsOf: buffer)
+            buffer.removeAll(keepingCapacity: true)
+        }
     }
 
     static func readImport(

@@ -210,9 +210,9 @@ struct SelectedCopyTests {
         #expect(view.tapRecognizer.delaysTouchesBegan == false)
         #expect(view.tapRecognizer.delaysTouchesEnded == false)
 
-        // Even short glosses with no notable words expose the VoiceOver copy action.
+        // Copy stays first even when every word is short.
         let actions = try #require(view.accessibilityCustomActions)
-        #expect(actions.map(\.name) == ["Copy meaning"])
+        #expect(actions.map(\.name) == ["Copy meaning", "Look up To", "Look up go"])
         let copyAction = try #require(actions.first)
         let handler = try #require(copyAction.actionHandler)
         #expect(handler(copyAction))

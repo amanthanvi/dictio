@@ -12,6 +12,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -47,6 +48,82 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class ReaderOptimizationTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun wordActionsWaitForTheFirstReaderAndOnlyBuildOnce() {
+        var builds = 0
+        val actions = WordActions {
+            builds++
+            listOf(CustomAccessibilityAction("Look up flow") { true })
+        }
+        assertEquals(0, builds)
+        assertEquals(1, actions.size)
+        assertEquals("Look up flow", actions.first().label)
+        assertTrue(actions[0].action())
+        assertEquals(1, builds)
+    }
+
+    @Test fun accessibilityActionsKeepCopyFirstAndUseCurrentCallbacks() {
+        var version by mutableStateOf(1)
+        val calls = mutableListOf<String>()
+        compose.setContent {
+            val current = version
+            val copy = WordLongPressAction("Copy meaning") { calls += "copy $current" }
+            CompositionLocalProvider(LocalWordLongPressAction provides copy) {
+                WordText("Go to go.", { word, _, index -> calls += "$word $index $current" })
+            }
+        }
+        val actions = compose.onNodeWithText("Go to go.").fetchSemanticsNode().config[SemanticsActions.CustomActions]
+        assertEquals(listOf("Copy meaning", "Look up Go", "Look up to"), actions.map { it.label })
+        compose.runOnIdle { version = 2 }
+        compose.runOnIdle {
+            assertTrue(actions[0].action())
+            assertTrue(actions[1].action())
+            assertTrue(actions[2].action())
+        }
+        assertEquals(listOf("copy 2", "Go 0 2", "to 3 2"), calls)
+    }
+
+    @Test fun lookupActionsKeepDistinctEntriesAndFirstEquivalentOccurrence() {
+        val text = "Go to Polish classes to polish and go. Set the Set game aside."
+        val opened = mutableListOf<Triple<String, Boolean, Int>>()
+        compose.setContent {
+            WordText(text, { word, start, offset -> opened += Triple(word, start, offset) })
+        }
+        val actions = compose.onNodeWithText(text).fetchSemanticsNode().config[SemanticsActions.CustomActions]
+        assertEquals(listOf(
+            "Look up Go", "Look up to", "Look up Polish, capitalized", "Look up classes", "Look up polish", "Look up and",
+            "Look up Set at sentence start", "Look up the", "Look up Set within sentence", "Look up game", "Look up aside",
+        ), actions.map { it.label })
+
+        compose.runOnIdle {
+            for (index in listOf(0, 2, 4, 6, 8)) assertTrue(actions[index].action())
+        }
+        assertEquals(listOf(
+            Triple("Go", true, 0),
+            Triple("Polish", false, text.indexOf("Polish")),
+            Triple("polish", false, text.indexOf("polish")),
+            Triple("Set", true, text.indexOf("Set")),
+            Triple("Set", false, text.lastIndexOf("Set")),
+        ), opened)
+        val lexicon = InstrumentationRegistry.getInstrumentation().targetContext.lexicon
+        assertEquals(listOf("go", "Polish", "polish", "set", "Set"), opened.map { (word, start, _) ->
+            lexicon.resolve(word, start)
+        })
+    }
+
+    @Test fun longPassagesKeepLaterLookupActionsInReadingOrder() {
+        val text = "If you do not see a name on the list and no one is in the room, it may be up to us to check the rules and leave it vacant."
+        var selected = -1
+        compose.setContent {
+            WordText(text, { _, _, offset -> selected = offset })
+        }
+        val actions = compose.onNodeWithText(text).fetchSemanticsNode().config[SemanticsActions.CustomActions]
+        assertEquals(20, actions.size)
+        assertEquals("Look up If", actions.first().label)
+        assertEquals(listOf("Look up check", "Look up rules", "Look up leave", "Look up vacant"), actions.takeLast(4).map { it.label })
+        compose.runOnIdle { assertTrue(actions.last().action()) }
+        assertEquals(text.indexOf("vacant"), selected)
+    }
 
     @Test fun reducingReadingHeightKeepsTheVisibleDefinitionUntilTheReaderScrollsAway() {
         val senses = List(32) { Sense(gloss = "Calm meaning $it") }
@@ -115,6 +192,33 @@ class ReaderOptimizationTest {
         open.assertIsDisplayed()
     }
 
+    @Test fun movingALookupFromAMeaningToItsExampleKeepsBothInView() {
+        val senses = List(32) { Sense(gloss = "Calm meaning $it", examples = listOf("Quiet example $it")) }
+        val page = Page(word = "serene", entry = Entry(words = listOf(Homograph(parts = listOf(Part(pos = "noun", senses = senses))))))
+        val reader = Reader(open = { _, _ -> }, resolve = { word, _ -> word.lowercase() })
+        lateinit var article: ArticleState
+        compose.setContent {
+            DictioTheme {
+                article = rememberArticleState(page)
+                EntryPage(page, { false }, reader, PaddingValues(), Modifier.height(360.dp), article)
+            }
+        }
+        val list = compose.onNode(hasScrollToNodeAction())
+        list.performScrollToIndex(14)
+        compose.onNodeWithText("Calm meaning 12").performTouchInput { click(Offset(12f, center.y)) }
+        compose.onNodeWithContentDescription("Open calm").assertIsDisplayed()
+        val example = compose.onNodeWithText("Quiet example 12")
+        val top = list.fetchSemanticsNode().positionInRoot.y
+        val distance = example.fetchSemanticsNode().positionInRoot.y - top - 16
+        compose.runOnIdle { article.list.dispatchRawDelta(distance) }
+        val before = example.fetchSemanticsNode().positionInRoot.y - top
+        assertTrue("Expected example just inside top edge, got $before", before in 14f..18f)
+        example.performTouchInput { click(Offset(width * 0.1f, center.y)) }
+        compose.onNodeWithContentDescription("Open quiet").assertIsDisplayed()
+        example.assertIsDisplayed()
+        assertTrue(example.fetchSemanticsNode().positionInRoot.y >= top - 1)
+    }
+
     @Test fun resizingKeepsTheExampleInViewEvenWhenItsMeaningIsTallerThanTheWindow() {
         val passage = Sense(gloss = "A long passage.", examples = List(10) { "Calm example $it" })
         val part = Part(pos = "noun", senses = listOf(passage) + List(20) { Sense(gloss = "Meaning $it") })
@@ -164,6 +268,31 @@ class ReaderOptimizationTest {
         compose.onNodeWithText("simple past of go").assertIsDisplayed()
         compose.onNodeWithText("To move or travel from one place to another.").assertIsDisplayed()
         compose.onNodeWithContentDescription("Highlight and save went").assertIsDisplayed()
+    }
+
+    @Test fun aLargeSpellingSuggestionWrapsWithoutLosingLettersOrReducingType() {
+        var column by mutableStateOf(640.dp)
+        val spelling = "accommodate"
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1f, fontScale = 2f)) {
+                Box(Modifier.width(column)) { DictioTheme { Headword(spelling, 36.sp, saved = true) } }
+            }
+        }
+        fun layout(): TextLayoutResult {
+            val node = compose.onNodeWithText(spelling).assertIsDisplayed()
+            val layouts = mutableListOf<TextLayoutResult>()
+            val read = node.fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action!!
+            compose.runOnUiThread { check(read(layouts)) }
+            return layouts.single()
+        }
+        val whole = layout()
+        assertEquals(1, whole.lineCount)
+        compose.runOnIdle { column = (whole.getLineRight(0) * 0.94f).dp }
+        val result = layout()
+        assertEquals(2, result.lineCount)
+        assertEquals(36.sp, result.layoutInput.style.fontSize)
+        assertEquals(spelling.length, result.getLineEnd(1, visibleEnd = true))
+        assertTrue("Unexpected break at ${result.getLineStart(1)}", result.getLineStart(1) in 3..spelling.length - 3)
     }
 
     @Test fun dictionaryCountsStayReadableInANarrowWindowWithLargeText() {
@@ -245,14 +374,16 @@ class ReaderOptimizationTest {
         assertEquals(3, taps.size)
         assertEquals("Calm", taps[2].first)
 
-        // Accessibility actions deduplicate case-insensitively and exclude short words.
+        // Short words remain available. A repeated spelling needs only one action.
         val actions = compose.onNodeWithText(text)
             .fetchSemanticsNode()
             .config
             .getOrNull(SemanticsActions.CustomActions)
             .orEmpty()
-        assertEquals(listOf("Look up peaceful", "Look up unruffled", "Look up extraordinary"), actions.map { it.label })
+        assertEquals(listOf("Look up Calm", "Look up peaceful", "Look up unruffled", "Look up extraordinary"), actions.map { it.label })
         assertTrue(actions.first().action())
+        assertEquals("Calm", taps.last().first)
+        assertTrue(actions[1].action())
         assertEquals("peaceful", taps.last().first)
         assertFalse(taps.last().second)
     }
@@ -289,6 +420,21 @@ class ReaderOptimizationTest {
         tap(lead.length + 3, 0.8f)
         tap(lead.length + second, 0.8f)
         compose.runOnIdle { assertEquals(listOf("cafe\u0301" to 0, "𐐀ark" to second), taps) }
+    }
+
+    @Test fun tapsBesideAShortRelatedWordReachTheNearestButton() {
+        val opened = mutableListOf<String>()
+        compose.setContent {
+            DictioTheme {
+                RelatedWords("Similar", listOf("in", "on", "by"), { opened += it })
+            }
+        }
+        val target = compose.onNodeWithContentDescription("Similar: on")
+        target.performTouchInput {
+            click(Offset(-4.dp.toPx(), center.y))
+            click(Offset(width + 4.dp.toPx(), center.y))
+        }
+        compose.runOnIdle { assertEquals(listOf("on", "on"), opened) }
     }
 
     @Test fun longerRelatedRunsExpandWithoutSplittingPhrases() {
@@ -399,15 +545,14 @@ class ReaderOptimizationTest {
         compose.onNodeWithText("Hidden early sense.").assertDoesNotExist()
         compose.onNodeWithText("Hidden sub.").assertDoesNotExist()
         compose.onNodeWithText("Noun hidden sense.").assertDoesNotExist()
-        assertTrue(compose.onAllNodesWithText("2").fetchSemanticsNodes().isEmpty())
-        assertTrue(compose.onAllNodesWithText("b").fetchSemanticsNodes().isEmpty())
+        compose.onNodeWithContentDescription("1, Always visible sense.").assertExists()
 
         compose.onNodeWithText("2 more meanings").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("Hidden early sense.").assertExists()
         compose.onNodeWithText("Hidden sub.").assertExists()
-        compose.onNodeWithText("2").assertExists()
-        compose.onNodeWithText("b").assertExists()
+        compose.onNodeWithContentDescription("2, Always visible sense.").assertExists()
+        compose.onNodeWithContentDescription("b, Hidden sub.").assertExists()
         compose.onNodeWithText("Fewer meanings").assertExists()
         compose.onNodeWithText("Noun hidden sense.").assertDoesNotExist()
 
@@ -415,8 +560,7 @@ class ReaderOptimizationTest {
         compose.waitForIdle()
         compose.onNodeWithText("Hidden early sense.").assertDoesNotExist()
         compose.onNodeWithText("Hidden sub.").assertDoesNotExist()
-        assertTrue(compose.onAllNodesWithText("2").fetchSemanticsNodes().isEmpty())
-        assertTrue(compose.onAllNodesWithText("b").fetchSemanticsNodes().isEmpty())
+        compose.onNodeWithContentDescription("1, Always visible sense.").assertExists()
         compose.onNodeWithText("2 more meanings").assertExists()
 
         compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("2 more"))

@@ -71,7 +71,10 @@ struct WordInteractionTests {
         let expectedNotable = WordText.notable(expectedWords, in: text)
         #expect(actions.map(\.name) == expectedNotable.map { "Look up \(text[expectedWords[$0]])" })
 
-        let firstAction = try #require(actions.first)
+        #expect(view.accessibilityActivate() == UIAccessibility.isVoiceOverRunning)
+        #expect(opened.isEmpty)
+        #expect(actions.first?.name == "Look up Calm")
+        let firstAction = try #require(actions.first { $0.name == "Look up peaceful" })
         let handler = try #require(firstAction.actionHandler)
         #expect(handler(firstAction))
         #expect(opened.count == 1)
@@ -80,48 +83,97 @@ struct WordInteractionTests {
         #expect(opened[0].2 == 1)
     }
 
+    @Test func shortDefinitionsKeepTheirLookupActions() throws {
+        var selected: String?
+        let view = makeProseView(text: "To flow.") { word, _, _ in selected = word }
+        let flow = try #require(view.accessibilityCustomActions?.first { $0.name == "Look up flow" })
+        #expect(flow.actionHandler?(flow) == true)
+        #expect(selected == "flow")
+    }
+
+    @Test func lookupActionsKeepDistinctEntriesAndFirstEquivalentOccurrence() throws {
+        let text = "Go to Polish classes to polish and go. Set the Set game aside."
+        var opened: [(String, Bool, Int)] = []
+        let view = makeProseView(text: text) { opened.append(($0, $1, $2)) }
+        let actions = try #require(view.accessibilityCustomActions)
+        try #require(actions.map(\.name) == [
+            "Look up Go", "Look up to", "Look up Polish, capitalized", "Look up classes", "Look up polish", "Look up and",
+            "Look up Set at sentence start", "Look up the", "Look up Set within sentence", "Look up game", "Look up aside",
+        ])
+
+        for index in [0, 2, 4, 6, 8] {
+            let action = actions[index]
+            #expect(action.actionHandler?(action) == true)
+        }
+        #expect(opened.map { $0.0 } == ["Go", "Polish", "polish", "Set", "Set"])
+        #expect(opened.map { $0.1 } == [true, false, false, true, false])
+        #expect(opened.map { $0.2 } == [0, 2, 5, 8, 10])
+        #expect(opened.map { Lexicon.shared.resolve($0.0, maybeStart: $0.1) } == ["go", "Polish", "polish", "set", "Set"])
+    }
+
+    @Test func longPassagesKeepLaterLookupActionsInReadingOrder() throws {
+        let text = "If you do not see a name on the list and no one is in the room, it may be up to us to check the rules and leave it vacant."
+        var selected: Int?
+        let view = makeProseView(text: text) { _, _, index in selected = index }
+        let actions = try #require(view.accessibilityCustomActions)
+        #expect(actions.count == 20)
+        #expect(actions.first?.name == "Look up If")
+        #expect(actions.suffix(4).map(\.name) == ["Look up check", "Look up rules", "Look up leave", "Look up vacant"])
+        let last = try #require(actions.last)
+        #expect(last.actionHandler?(last) == true)
+        #expect(selected == 30)
+    }
+
     @Test func aMountedExampleTracksTextSizeDirectionAndItsOwnCopyActions() throws {
-        let preview = PreviewStore()
-        let id = ProseID(sense: 2, example: 0)
-        let slot = preview.slot(for: id)
-        func example(_ gloss: String, size: DynamicTypeSize = .large, rtl: Bool = false) -> some View {
-            DefinitionText(
-                id: id, label: "", text: "All was still.", example: true,
-                copyActions: [ProseCopyAction(title: "Copy meaning", text: gloss, announcement: "Copied")],
-                slot: slot, preview: preview, onTap: { _, _, _, _ in }, onOpen: { _ in }
-            )
-            .equatable()
-            .environment(\.dynamicTypeSize, size)
-            .environment(\.layoutDirection, rtl ? .rightToLeft : .leftToRight)
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let library = Library(folder: folder)
+        func plan(_ gloss: String) -> EntryPlan {
+            let sense = Sense(label: "", gloss: gloss, to: "", examples: ["All was still."],
+                              similar: [], opposite: [], sub: [], more: false)
+            let part = Part(pos: "adjective", forms: [], ipa: [], senses: [sense], groups: [])
+            let entry = Entry(also: [], ipa: [], words: [Homograph(origin: "", parts: [part])], thesaurus: [])
+            return .build(for: Page(word: "still", entry: entry, lookalikes: [], before: [], after: []))
+        }
+        func example(_ plan: EntryPlan, size: DynamicTypeSize = .large, rtl: Bool = false) -> some View {
+            EntryView(plan: plan) { _, _ in }
+                .environment(library)
+                .environment(\.dynamicTypeSize, size)
+                .environment(\.layoutDirection, rtl ? .rightToLeft : .leftToRight)
         }
         func prose(in view: UIView) -> ProseTextView? {
-            if let text = view as? ProseTextView { return text }
+            if let text = view as? ProseTextView, text.accessibilityLabel == "All was still." { return text }
             for child in view.subviews {
                 if let text = prose(in: child) { return text }
             }
             return nil
         }
 
-        let host = UIHostingController(rootView: example("Quiet."))
+        let host = UIHostingController(rootView: example(plan("Quiet.")))
         let window = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.keyWindow)
-        host.view.frame = CGRect(x: 0, y: 0, width: 320, height: 480)
+        host.view.frame = CGRect(x: 0, y: 0, width: 320, height: 640)
         window.addSubview(host.view)
         defer { host.view.removeFromSuperview() }
         host.view.layoutIfNeeded()
         let text = try #require(prose(in: host.view))
         let height = text.singleLineHeight
         #expect(height > 0)
-        #expect(text.copyActions.first?.text == "Quiet.")
+        #expect(text.copyActions.map(\.title) == ["Copy example", "Copy meaning"])
+        #expect(text.copyActions.map(\.text) == ["All was still.", "Quiet."])
         #expect(text.currentLayout?.isAllLeftAligned == true)
 
-        host.rootView = example("Motionless.")
+        let next = plan("Motionless.")
+        host.rootView = example(next)
         host.view.layoutIfNeeded()
-        #expect(text.copyActions.first?.text == "Motionless.")
-        host.rootView = example("Motionless.", size: .accessibility3, rtl: true)
+        let updated = try #require(prose(in: host.view))
+        #expect(updated.copyActions.map(\.text) == ["All was still.", "Motionless."])
+        host.rootView = example(next, size: .accessibility3, rtl: true)
         host.view.layoutIfNeeded()
-        #expect(prose(in: host.view) === text)
-        #expect(text.singleLineHeight > height)
-        #expect(text.currentLayout?.isAllLeftAligned == false)
+        let enlarged = try #require(prose(in: host.view))
+        #expect(enlarged === updated)
+        #expect(enlarged.singleLineHeight > height)
+        #expect(enlarged.currentLayout?.isAllLeftAligned == false)
+        #expect(enlarged.copyActions.map(\.text) == ["All was still.", "Motionless."])
     }
 
     @Test func selectionUnderlineCausesZeroTextReflow() throws {
@@ -382,6 +434,15 @@ struct WordInteractionTests {
         #expect(elements.count == words.count + 1)
         #expect(elements.allSatisfy { $0.accessibilityTraits.contains(.button) })
         #expect(elements.first?.accessibilityLabel == "Similar: calm")
+        let target = try #require(elements.first?.accessibilityFrameInContainerSpace)
+        #expect(target.height >= 32 && view.bounds.contains(target))
+        #expect(target.contains(CGPoint(x: calmChip.rect.maxX + 4, y: calmChip.rect.midY)))
+        for a in elements.indices {
+            for b in elements.indices where a < b {
+                let overlap = elements[a].accessibilityFrameInContainerSpace.intersection(elements[b].accessibilityFrameInContainerSpace)
+                #expect(overlap.isEmpty)
+            }
+        }
         #expect(elements.last?.accessibilityLabel == "4 more")
         #expect(elements.last?.accessibilityActivate() == true)
         #expect(expandedCount == 2)

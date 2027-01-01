@@ -37,6 +37,7 @@ targets:
           - $(SRCROOT)/../core/examples/mobile_pack.rs
           - $(SRCROOT)/../core/src/automaton.rs
           - $(SRCROOT)/../core/src/ffi.rs
+          - $(SRCROOT)/../core/src/form.rs
           - $(SRCROOT)/../core/src/jni.rs
           - $(SRCROOT)/../core/src/lib.rs
           - $(SRCROOT)/../core/src/pack.rs

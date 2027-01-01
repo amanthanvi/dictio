@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import UIKit
 @testable import Dictio
 
 /// The test chooses the order in which native calls return, even after
@@ -152,6 +153,34 @@ struct SearchTests {
         #expect(await gate.count == 27)
     }
 
+    @Test func rehearsingDrawsAnEntryAndLeavesNothingBehind() async throws {
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let library = Library(folder: folder)
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.isHidden = false
+        defer { window.isHidden = true }
+        func article(in view: UIView) -> ArticleView? {
+            (view as? ArticleView) ?? view.subviews.lazy.compactMap(article).first
+        }
+        let views = window.subviews
+        let rehearsal = Task { await EntryRehearsal.run(library: library, in: window) }
+        weak var stage: UIView?
+        var drew = false
+        for _ in 0..<400 where !drew {
+            try await Task.sleep(for: .milliseconds(5))
+            stage = stage ?? window.subviews.first { !views.contains($0) }
+            drew = stage.flatMap(article)?.subviews.contains { $0 is ArticleBlock } == true
+        }
+        #expect(drew)
+        #expect(stage?.isUserInteractionEnabled == false && stage?.accessibilityElementsHidden == true)
+        await rehearsal.value
+        #expect(window.subviews == views)
+        await library.finishPendingWrites()
+        #expect(library.recent.isEmpty && library.saved.isEmpty)
+    }
+
     @Test func cancelledPreparationLeavesNormalSearchAvailable() async throws {
         let task = Task { await search.prepareFirstLetters() }
         let first = try await gate.next()
@@ -165,6 +194,34 @@ struct SearchTests {
         let real = try await begin("a")
         #expect(await real.finish("a") == nil)
         checkAnswer("a", "a")
+    }
+
+    @Test func switchingShelvesCancelsANavigationStillWaitingForResults() async throws {
+        let lookup = try await begin("*ology")
+        #expect(search.submit() == nil)
+        search.shelf = .saved
+        #expect(await lookup.finish("biology") == nil)
+        checkAnswer("*ology", "biology")
+        #expect(search.submit() == "biology")
+    }
+
+    /// The Saved menu can't tell when it opens, so it waits for this instead.
+    @Test func onlyAReturnWaitingForItsAnswerHoldsTheSavedMenu() async throws {
+        search.shelf = .saved
+        let lookup = try await begin("*ology")
+        #expect(!search.opensNextAnswer)
+        #expect(search.submit() == nil)
+        #expect(search.opensNextAnswer)
+        search.cancelPendingSubmit()
+        #expect(!search.opensNextAnswer)
+        #expect(search.submit() == nil)
+        #expect(await lookup.finish("biology") == "biology")
+        #expect(!search.opensNextAnswer)
+        let edited = try await begin("*ism")
+        #expect(search.submit() == nil)
+        search.query = "*isms"
+        #expect(!search.opensNextAnswer)
+        #expect(await edited.finish("prism") == nil)
     }
 
     @Test func pendingSubmitUsesTheCurrentLookupOnce() async throws {
